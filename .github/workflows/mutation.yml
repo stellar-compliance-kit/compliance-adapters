@@ -51,7 +51,7 @@ jobs:
 
       - name: Upload mutation report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sep10-auth-mutation-report
           path: sep10-auth/reports/mutation/
