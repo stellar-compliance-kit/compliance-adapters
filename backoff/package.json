@@ -31,7 +31,7 @@
     "ts-jest": "^29.2.4",
     "@types/jest": "^29.5.12",
     "@types/node": "^20.14.0",
-    "fast-check": "^3.22.0"
+    "fast-check": "^4.11.0"
   },
   "license": "MIT",
   "files": [
