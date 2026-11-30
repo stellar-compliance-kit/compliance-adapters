@@ -46,7 +46,7 @@ jobs:
 
       - name: Version PR or publish
         if: github.event_name != 'workflow_dispatch' || !inputs.dry-run
-        uses: changesets/action@v1
+        uses: changesets/action@v2
         with:
           version: npm run version
           publish: npm run release
