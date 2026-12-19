@@ -8,7 +8,7 @@
 import express from 'express';
 import http from 'http';
 import { AddressInfo } from 'net';
-import { Keypair, Networks } from '@stellar/stellar-sdk';
+import { Keypair, Networks, Transaction } from '@stellar/stellar-sdk';
 import { createSep10Router } from '../src/router';
 import { authenticateWithSep10, Sep10ClientError } from '../src/client';
 
@@ -281,6 +281,113 @@ describe('authenticateWithSep10', () => {
           }),
         ).rejects.toMatchObject({
           code: 'INVALID_SERVER_ACCOUNT_ID',
+        });
+      } finally {
+        await close();
+      }
+    });
+  });
+
+  describe('client domain co-signing (Issue #1204)', () => {
+    it('co-signs the challenge via signClientDomain and completes the full SEP-10 router round-trip', async () => {
+      const client = Keypair.random();
+      const walletDomainKeypair = Keypair.random();
+      const clientDomain = 'wallet.example.com';
+
+      const { url, serverKeypair, close } = await startServer({
+        resolveClientSigningKey: async (domain: string) => {
+          expect(domain).toBe(clientDomain);
+          return walletDomainKeypair.publicKey();
+        },
+      });
+
+      const signClientDomain = jest.fn(async (transactionXdr: string, passphrase: string) => {
+        const tx = new Transaction(transactionXdr, passphrase);
+        tx.sign(walletDomainKeypair);
+        return tx.toXDR();
+      });
+
+      try {
+        const token = await authenticateWithSep10({
+          authEndpoint: url,
+          keypair: client,
+          homeDomain: HOME_DOMAIN,
+          clientDomain,
+          signClientDomain,
+          serverAccountId: serverKeypair.publicKey(),
+          networkPassphrase: Networks.TESTNET,
+        });
+
+        expect(signClientDomain).toHaveBeenCalledTimes(1);
+        expect(signClientDomain).toHaveBeenCalledWith(expect.any(String), Networks.TESTNET);
+
+        const [, payload] = token.split('.');
+        const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+        expect(claims.sub).toBe(client.publicKey());
+        expect(claims.client_domain).toBe(clientDomain);
+      } finally {
+        await close();
+      }
+    });
+
+    it('throws MISSING_CLIENT_DOMAIN_SIGNER without making HTTP requests when clientDomain is set without signClientDomain', async () => {
+      const client = Keypair.random();
+      const fetchSpy = jest.fn();
+
+      await expect(
+        authenticateWithSep10({
+          authEndpoint: 'https://anchor.example.com/auth',
+          keypair: client,
+          homeDomain: HOME_DOMAIN,
+          clientDomain: 'wallet.example.com',
+          serverAccountId: Keypair.random().publicKey(),
+          fetch: fetchSpy as unknown as typeof globalThis.fetch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'Sep10ClientError',
+        code: 'MISSING_CLIENT_DOMAIN_SIGNER',
+      });
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('throws CLIENT_DOMAIN_SIGNING_FAILED when signClientDomain throws or returns empty XDR', async () => {
+      const client = Keypair.random();
+      const walletDomainKeypair = Keypair.random();
+      const { url, serverKeypair, close } = await startServer({
+        resolveClientSigningKey: async () => walletDomainKeypair.publicKey(),
+      });
+
+      try {
+        await expect(
+          authenticateWithSep10({
+            authEndpoint: url,
+            keypair: client,
+            homeDomain: HOME_DOMAIN,
+            clientDomain: 'wallet.example.com',
+            signClientDomain: async () => {
+              throw new Error('HSM offline');
+            },
+            serverAccountId: serverKeypair.publicKey(),
+            networkPassphrase: Networks.TESTNET,
+          }),
+        ).rejects.toMatchObject({
+          code: 'CLIENT_DOMAIN_SIGNING_FAILED',
+          message: expect.stringContaining('HSM offline'),
+        });
+
+        await expect(
+          authenticateWithSep10({
+            authEndpoint: url,
+            keypair: client,
+            homeDomain: HOME_DOMAIN,
+            clientDomain: 'wallet.example.com',
+            signClientDomain: async () => '',
+            serverAccountId: serverKeypair.publicKey(),
+            networkPassphrase: Networks.TESTNET,
+          }),
+        ).rejects.toMatchObject({
+          code: 'CLIENT_DOMAIN_SIGNING_FAILED',
         });
       } finally {
         await close();

@@ -50,6 +50,8 @@ export class Sep10ClientError extends Error {
  * | `NETWORK_MISMATCH` | The `network_passphrase` in the challenge response does not match the expected value. |
  * | `INVALID_SERVER_SIGNATURE` | The challenge transaction is not signed by the server, or the home/web-auth domain does not match. |
  * | `ACCOUNT_MISMATCH` | The challenge was built for a different account than the one requested. |
+ * | `MISSING_CLIENT_DOMAIN_SIGNER` | `clientDomain` was specified without a `signClientDomain` callback. |
+ * | `CLIENT_DOMAIN_SIGNING_FAILED` | The `signClientDomain` callback threw or returned an invalid XDR string. |
  * | `TOKEN_EXCHANGE_FAILED` | The `POST /auth` request returned a non-200 status. |
  *
  * @example
@@ -70,6 +72,8 @@ export type Sep10ClientErrorCode =
   | 'NETWORK_MISMATCH'
   | 'INVALID_SERVER_SIGNATURE'
   | 'ACCOUNT_MISMATCH'
+  | 'MISSING_CLIENT_DOMAIN_SIGNER'
+  | 'CLIENT_DOMAIN_SIGNING_FAILED'
   | 'TOKEN_EXCHANGE_FAILED';
 
 /**
@@ -108,11 +112,22 @@ export interface AuthenticateWithSep10Options {
   homeDomain: string;
   /**
    * The wallet's client domain, for the SEP-10 client domain flow where a
-   * wallet's client-domain server co-signs the challenge. When set, the
-   * challenge is requested with `client_domain=<clientDomain>` and the
-   * keypair co-signs as the client domain signer.
+   * wallet's client-domain server co-signs the challenge. When set,
+   * {@link signClientDomain} must also be supplied so the challenge carries
+   * both the user's signature and the client domain `SIGNING_KEY` signature.
    */
   clientDomain?: string;
+  /**
+   * Callback that co-signs the challenge transaction with the client domain's
+   * `SIGNING_KEY` (typically by delegating to a wallet backend so the domain
+   * secret key never leaves the server). Required whenever {@link clientDomain}
+   * is set. Receives the client-signed challenge XDR and network passphrase and
+   * must return the co-signed base64 transaction XDR.
+   */
+  signClientDomain?: (
+    transactionXdr: string,
+    networkPassphrase: string,
+  ) => string | Promise<string>;
   /**
    * The server's public key (G...). Used to validate the server's signature
    * on the challenge transaction before the client signs it. If omitted,
@@ -223,6 +238,12 @@ export async function authenticateWithSep10(
 
   if (options.clientDomain) {
     assertBareDomain('clientDomain', options.clientDomain);
+    if (typeof options.signClientDomain !== 'function') {
+      throw new Sep10ClientError(
+        'clientDomain requires a signClientDomain callback to co-sign the challenge with the client domain signing key',
+        'MISSING_CLIENT_DOMAIN_SIGNER',
+      );
+    }
   }
 
   const networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
@@ -322,10 +343,33 @@ export async function authenticateWithSep10(
     );
   }
 
-  // 4. Sign the challenge.
+  // 4. Sign the challenge with the client keypair, then co-sign with the
+  //    client domain key when clientDomain is configured.
   const tx = new Transaction(challenge.transaction, networkPassphrase);
   tx.sign(options.keypair);
-  const signedXDR = tx.toXDR();
+  let signedXDR = tx.toXDR();
+
+  if (options.clientDomain && options.signClientDomain) {
+    logger.debug('sep10-auth: co-signing challenge with client domain signer', {
+      clientDomain: options.clientDomain,
+    });
+    let cosigned: unknown;
+    try {
+      cosigned = await options.signClientDomain(signedXDR, networkPassphrase);
+    } catch (error) {
+      throw new Sep10ClientError(
+        `Client domain signing failed: ${error instanceof Error ? error.message : String(error)}`,
+        'CLIENT_DOMAIN_SIGNING_FAILED',
+      );
+    }
+    if (typeof cosigned !== 'string' || cosigned.trim().length === 0) {
+      throw new Sep10ClientError(
+        'signClientDomain must return a non-empty signed transaction XDR string',
+        'CLIENT_DOMAIN_SIGNING_FAILED',
+      );
+    }
+    signedXDR = cosigned;
+  }
 
   // 5. Exchange the signed challenge for a JWT.
   logger.debug('sep10-auth: submitting signed challenge');
