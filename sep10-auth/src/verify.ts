@@ -3,7 +3,18 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { MuxedAccount, Networks, Operation, Transaction, WebAuth } from '@stellar/stellar-sdk';
+import {
+  FeeBumpTransaction,
+  Keypair,
+  MemoID,
+  MemoNone,
+  MuxedAccount,
+  Networks,
+  Operation,
+  TimeoutInfinite,
+  Transaction,
+  WebAuth,
+} from '@stellar/stellar-sdk';
 import { assertBareDomain } from './challenge';
 import { isValidStellarAddress } from '@compliance-adapters/shared';
 
@@ -59,11 +70,17 @@ export interface VerifyChallengeOptions {
   /**
    * Extra clock-skew tolerance in seconds, applied symmetrically to both
    * timebounds (`minTime - tolerance` and `maxTime + tolerance`) on top of the
-   * 300-second grace window `WebAuth.readChallengeTx` already applies. Must be
-   * finite and non-negative; an invalid value fails verification with
-   * `INVALID_OPTIONS`. Defaults to `0` (no extra tolerance).
+   * 300-second grace window SEP-10 applies. Must be finite and non-negative;
+   * an invalid value fails verification with `INVALID_OPTIONS`.
+   * Defaults to `0` (no extra tolerance).
    */
   clockSkewToleranceSec?: number;
+  /**
+   * Injectable clock returning current time in milliseconds since the epoch.
+   * Defaults to `Date.now`. Used to evaluate challenge timebounds explicitly
+   * without mutating the global `Date.now`.
+   */
+  now?: () => number;
   /**
    * Optional callback that loads the client account from the ledger (e.g. a
    * Horizon `loadAccount` wrapper). When provided, `verifyChallenge` verifies
@@ -84,48 +101,262 @@ export interface VerifyChallengeOptions {
   accountLoader?: AccountLoader;
 }
 
-// Grace window WebAuth.readChallengeTx hard-codes when validating timebounds.
+// Grace window SEP-10 / Stellar SDK applies when validating timebounds.
 const SDK_TIMEBOUNDS_GRACE_SEC = 60 * 5;
 
+function validateChallengeTimebounds(
+  tx: Transaction,
+  nowMs: number,
+  gracePeriodSec: number,
+): boolean {
+  if (!tx.timeBounds) {
+    return false;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  const minTime = Number.parseInt(tx.timeBounds.minTime, 10);
+  const maxTime = Number.parseInt(tx.timeBounds.maxTime, 10);
+  if (!Number.isFinite(minTime) || !Number.isFinite(maxTime)) {
+    return false;
+  }
+  return nowSec >= minTime - gracePeriodSec && nowSec <= maxTime + gracePeriodSec;
+}
+
 /**
- * Runs `fn` with `Date.now()` clamped into the challenge's own timebounds when the
- * current time falls within the SDK grace window plus `toleranceSec`. The SDK
- * offers no way to widen its grace window, so this lets the extra tolerance take
- * effect without re-implementing challenge verification. Outside the widened
- * window, or when the XDR cannot be parsed, `fn` runs against the real clock so
- * the SDK reports the failure itself.
+ * Parses and validates a SEP-10 challenge transaction (matching the Stellar
+ * SDK's `WebAuth.readChallengeTx` invariants) while evaluating timebounds
+ * explicitly against `nowMs` and `SDK_TIMEBOUNDS_GRACE_SEC + toleranceSec`,
+ * without patching global `Date.now`.
  */
-function withClockSkewTolerance<T>(
-  signedTransactionXDR: string,
+function readChallengeTransaction(
+  challengeTx: string,
+  serverAccountID: string,
   networkPassphrase: string,
+  homeDomains: string | string[],
+  webAuthDomain: string,
+  nowMs: number,
   toleranceSec: number,
-  fn: () => T,
-): T {
-  if (toleranceSec === 0) return fn();
+): { tx: Transaction; clientAccountID: string } {
+  if (serverAccountID.startsWith('M')) {
+    throw new Error('Invalid serverAccountID: multiplexed accounts are not supported.');
+  }
 
-  let minTime: number;
-  let maxTime: number;
+  let tx: Transaction;
   try {
-    const tx = new Transaction(signedTransactionXDR, networkPassphrase);
-    if (!tx.timeBounds) return fn();
-    minTime = Number.parseInt(tx.timeBounds.minTime, 10);
-    maxTime = Number.parseInt(tx.timeBounds.maxTime, 10);
+    tx = new Transaction(challengeTx, networkPassphrase);
   } catch {
-    return fn();
+    try {
+      new FeeBumpTransaction(challengeTx, networkPassphrase);
+    } catch {
+      throw new WebAuth.InvalidChallengeError(
+        'Invalid challenge: unable to deserialize challengeTx transaction string',
+      );
+    }
+    throw new WebAuth.InvalidChallengeError(
+      'Invalid challenge: expected a Transaction but received a FeeBumpTransaction',
+    );
   }
 
-  const realNow = Date.now;
-  const nowSec = Math.floor(realNow() / 1000);
-  const window = SDK_TIMEBOUNDS_GRACE_SEC + toleranceSec;
-  if (nowSec < minTime - window || nowSec > maxTime + window) return fn();
+  if (Number.parseInt(tx.sequence, 10) !== 0) {
+    throw new WebAuth.InvalidChallengeError('The transaction sequence number should be zero');
+  }
+  if (tx.source !== serverAccountID) {
+    throw new WebAuth.InvalidChallengeError(
+      "The transaction source account is not equal to the server's account",
+    );
+  }
+  if (tx.operations.length < 1) {
+    throw new WebAuth.InvalidChallengeError(
+      'The transaction should contain at least one operation',
+    );
+  }
 
-  const clampedSec = Math.min(Math.max(nowSec, minTime), maxTime);
-  Date.now = () => clampedSec * 1000;
+  const [operation, ...subsequentOperations] = tx.operations;
+  if (!operation.source) {
+    throw new WebAuth.InvalidChallengeError(
+      "The transaction's operation should contain a source account",
+    );
+  }
+  const clientAccountID = operation.source;
+
+  if (tx.memo.type !== MemoNone) {
+    if (clientAccountID.startsWith('M')) {
+      throw new WebAuth.InvalidChallengeError(
+        'The transaction has a memo but the client account ID is a muxed account',
+      );
+    }
+    if (tx.memo.type !== MemoID) {
+      throw new WebAuth.InvalidChallengeError("The transaction's memo must be of type `id`");
+    }
+  }
+
+  if (operation.type !== 'manageData') {
+    throw new WebAuth.InvalidChallengeError(
+      "The transaction's operation type should be 'manageData'",
+    );
+  }
+
+  if (tx.timeBounds && Number.parseInt(tx.timeBounds.maxTime, 10) === TimeoutInfinite) {
+    throw new WebAuth.InvalidChallengeError('The transaction requires non-infinite timebounds');
+  }
+  if (!validateChallengeTimebounds(tx, nowMs, SDK_TIMEBOUNDS_GRACE_SEC + toleranceSec)) {
+    throw new WebAuth.InvalidChallengeError('The transaction has expired');
+  }
+
+  if (!operation.value) {
+    throw new WebAuth.InvalidChallengeError("The transaction's operation value should not be null");
+  }
+  if (Buffer.from(operation.value.toString(), 'base64').length !== 48) {
+    throw new WebAuth.InvalidChallengeError(
+      "The transaction's operation value should be a 64 bytes base64 random string",
+    );
+  }
+
+  const matchedHomeDomain =
+    typeof homeDomains === 'string'
+      ? `${homeDomains} auth` === operation.name
+        ? homeDomains
+        : undefined
+      : homeDomains.find((domain) => `${domain} auth` === operation.name);
+
+  if (!matchedHomeDomain) {
+    throw new WebAuth.InvalidChallengeError(
+      "Invalid homeDomains: the transaction's operation key name does not match the expected home domain",
+    );
+  }
+
+  for (const op of subsequentOperations) {
+    if (op.type !== 'manageData') {
+      throw new WebAuth.InvalidChallengeError(
+        "The transaction has operations that are not of type 'manageData'",
+      );
+    }
+    if (op.source !== serverAccountID && op.name !== 'client_domain') {
+      throw new WebAuth.InvalidChallengeError(
+        'The transaction has operations that are unrecognized',
+      );
+    }
+    if (op.name === 'web_auth_domain') {
+      if (op.value === undefined || op.value === null) {
+        throw new WebAuth.InvalidChallengeError(
+          "'web_auth_domain' operation value should not be null",
+        );
+      }
+      if (op.value.compare(Buffer.from(webAuthDomain)) !== 0) {
+        throw new WebAuth.InvalidChallengeError(
+          `'web_auth_domain' operation value does not match ${webAuthDomain}`,
+        );
+      }
+    }
+  }
+
+  if (!WebAuth.verifyTxSignedBy(tx, serverAccountID)) {
+    throw new WebAuth.InvalidChallengeError(
+      `Transaction not signed by server: '${serverAccountID}'`,
+    );
+  }
+
+  return { tx, clientAccountID };
+}
+
+function verifyChallengeSigners(
+  tx: Transaction,
+  serverAccountID: string,
+  signers: string[],
+): string[] {
+  let serverKP: Keypair;
   try {
-    return fn();
-  } finally {
-    Date.now = realNow;
+    serverKP = Keypair.fromPublicKey(serverAccountID);
+  } catch (err) {
+    throw new Error(
+      `Couldn't infer keypair from the provided 'serverAccountID': ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
+
+  const clientSigners = new Set<string>();
+  for (const signer of signers) {
+    if (signer === serverKP.publicKey()) continue;
+    if (signer.charAt(0) !== 'G') continue;
+    clientSigners.add(signer);
+  }
+  if (clientSigners.size === 0) {
+    throw new WebAuth.InvalidChallengeError(
+      'No verifiable client signers provided, at least one G... address must be provided',
+    );
+  }
+
+  let clientSigningKey: string | undefined;
+  for (const op of tx.operations) {
+    if (op.type === 'manageData' && op.name === 'client_domain') {
+      if (clientSigningKey) {
+        throw new WebAuth.InvalidChallengeError('Found more than one client_domain operation');
+      }
+      clientSigningKey = op.source;
+    }
+  }
+
+  const allSigners = [serverKP.publicKey(), ...Array.from(clientSigners)];
+  if (clientSigningKey) {
+    allSigners.push(clientSigningKey);
+  }
+
+  const signersFound = WebAuth.gatherTxSigners(tx, allSigners);
+  let serverSignatureFound = false;
+  let clientSigningKeySignatureFound = false;
+  for (const signer of signersFound) {
+    if (signer === serverKP.publicKey()) serverSignatureFound = true;
+    if (signer === clientSigningKey) clientSigningKeySignatureFound = true;
+  }
+
+  if (!serverSignatureFound) {
+    throw new WebAuth.InvalidChallengeError(
+      `Transaction not signed by server: '${serverAccountID}'`,
+    );
+  }
+  if (clientSigningKey && !clientSigningKeySignatureFound) {
+    throw new WebAuth.InvalidChallengeError(
+      "Transaction not signed by the source account of the 'client_domain' ManageData operation",
+    );
+  }
+  if (signersFound.length === 1) {
+    throw new WebAuth.InvalidChallengeError(
+      'None of the given signers match the transaction signatures',
+    );
+  }
+  if (signersFound.length !== tx.signatures.length) {
+    throw new WebAuth.InvalidChallengeError('Transaction has unrecognized signatures');
+  }
+
+  signersFound.splice(signersFound.indexOf(serverKP.publicKey()), 1);
+  if (clientSigningKey) {
+    signersFound.splice(signersFound.indexOf(clientSigningKey), 1);
+  }
+  if (signersFound.length === 0) {
+    throw new WebAuth.InvalidChallengeError(
+      'None of the given signers match the transaction signatures',
+    );
+  }
+
+  return signersFound;
+}
+
+function verifyChallengeThreshold(
+  tx: Transaction,
+  serverAccountID: string,
+  threshold: number,
+  signerSummary: AccountRecord['signers'],
+): string[] {
+  const signers = signerSummary.map((s) => s.key);
+  const signersFound = verifyChallengeSigners(tx, serverAccountID, signers);
+  let weight = 0;
+  for (const signer of signersFound) {
+    weight += signerSummary.find((s) => s.key === signer)?.weight ?? 0;
+  }
+  if (weight < threshold) {
+    throw new WebAuth.InvalidChallengeError(
+      `signers with weight ${weight} do not meet threshold ${threshold}`,
+    );
+  }
+  return signersFound;
 }
 
 /**
@@ -202,7 +433,9 @@ function encodeMemo(memo: { type: string; value: unknown }): string {
   if (memo.value === null || memo.value === undefined) return '';
   if (Buffer.isBuffer(memo.value) || memo.value instanceof Uint8Array) {
     const buf = Buffer.from(memo.value);
-    return memo.type === 'hash' || memo.type === 'return' ? buf.toString('hex') : buf.toString('utf8');
+    return memo.type === 'hash' || memo.type === 'return'
+      ? buf.toString('hex')
+      : buf.toString('utf8');
   }
   return String(memo.value);
 }
@@ -322,27 +555,29 @@ export async function verifyChallenge(
     homeDomainList.forEach((d) => assertBareDomain('homeDomains', d));
     webAuthDomains.forEach((d) => assertBareDomain('webAuthDomain', d));
   } catch (error) {
-    return { valid: false, address: '', error: (error as Error).message, errorCode: 'INVALID_OPTIONS' };
+    return {
+      valid: false,
+      address: '',
+      error: (error as Error).message,
+      errorCode: 'INVALID_OPTIONS',
+    };
   }
 
-  // The underlying SDK only matches against a single webAuthDomain per call,
+  // The underlying check matches against a single webAuthDomain per attempt,
   // so try each candidate in turn and succeed on the first match.
+  const nowMs = (options.now ?? Date.now)();
   let lastError: unknown;
 
   for (const webAuthDomain of webAuthDomains) {
     try {
-      const { clientAccountID, tx } = withClockSkewTolerance(
+      const { clientAccountID, tx } = readChallengeTransaction(
         signedTransactionXDR,
+        options.serverAccountId,
         networkPassphrase,
+        options.homeDomains,
+        webAuthDomain,
+        nowMs,
         clockSkewToleranceSec,
-        () =>
-          WebAuth.readChallengeTx(
-            signedTransactionXDR,
-            options.serverAccountId,
-            networkPassphrase,
-            options.homeDomains,
-            webAuthDomain,
-          ),
       );
 
       // A muxed (M...) client account is signed for by its underlying G... key.
@@ -371,45 +606,22 @@ export async function verifyChallenge(
         if (account) {
           // Account exists on ledger: verify against the on-ledger signer set
           // and the medium threshold.
-          withClockSkewTolerance(signedTransactionXDR, networkPassphrase, clockSkewToleranceSec, () =>
-            WebAuth.verifyChallengeTxThreshold(
-              signedTransactionXDR,
-              options.serverAccountId,
-              networkPassphrase,
-              account!.thresholds.med_threshold,
-              account!.signers,
-              options.homeDomains,
-              webAuthDomain,
-            ),
+          verifyChallengeThreshold(
+            tx,
+            options.serverAccountId,
+            account.thresholds.med_threshold,
+            account.signers,
           );
         } else {
           // Account doesn't exist on the ledger: fall back to the master-key
           // check (the client's G... address must have signed the challenge).
-          withClockSkewTolerance(signedTransactionXDR, networkPassphrase, clockSkewToleranceSec, () =>
-            WebAuth.verifyChallengeTxSigners(
-              signedTransactionXDR,
-              options.serverAccountId,
-              networkPassphrase,
-              [baseAccount],
-              options.homeDomains,
-              webAuthDomain,
-            ),
-          );
+          verifyChallengeSigners(tx, options.serverAccountId, [baseAccount]);
         }
       } else {
         // No accountLoader: verify against the master key only (original
         // behaviour — safe for single-signer accounts but does not check
         // thresholds or multisig signer sets).
-        withClockSkewTolerance(signedTransactionXDR, networkPassphrase, clockSkewToleranceSec, () =>
-          WebAuth.verifyChallengeTxSigners(
-            signedTransactionXDR,
-            options.serverAccountId,
-            networkPassphrase,
-            [baseAccount],
-            options.homeDomains,
-            webAuthDomain,
-          ),
-        );
+        verifyChallengeSigners(tx, options.serverAccountId, [baseAccount]);
       }
 
       if (options.expectedMemo !== undefined) {

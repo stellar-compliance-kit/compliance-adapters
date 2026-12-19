@@ -1,6 +1,13 @@
 ///<reference types="jest" />
 import { randomBytes } from 'crypto';
-import { Account, Keypair, Networks, Operation, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
+import {
+  Account,
+  Keypair,
+  Networks,
+  Operation,
+  Transaction,
+  TransactionBuilder,
+} from '@stellar/stellar-sdk';
 import { generateChallenge } from '../src/challenge';
 import { verifyChallenge, VerifyErrorCode } from '../src/verify';
 
@@ -32,7 +39,9 @@ describe('verifyChallenge', () => {
       webAuthDomain: homeDomain,
     };
 
-    expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '123456789' })).valid).toBe(true);
+    expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '123456789' })).valid).toBe(
+      true,
+    );
     expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '999' })).valid).toBe(false);
   });
 
@@ -418,11 +427,23 @@ describe('verifyChallenge — typed error codes (#37)', () => {
     const serverKeypair = Keypair.random();
     const failureCases = await Promise.all([
       // invalid serverAccountId
-      verifyChallenge('garbage', { serverAccountId: 'bad', homeDomains: homeDomain, webAuthDomain: homeDomain }),
+      verifyChallenge('garbage', {
+        serverAccountId: 'bad',
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+      }),
       // invalid domain format
-      verifyChallenge('garbage', { serverAccountId: serverKeypair.publicKey(), homeDomains: 'https://bad.com', webAuthDomain: homeDomain }),
+      verifyChallenge('garbage', {
+        serverAccountId: serverKeypair.publicKey(),
+        homeDomains: 'https://bad.com',
+        webAuthDomain: homeDomain,
+      }),
       // garbage XDR
-      verifyChallenge('notbase64atall!!!', { serverAccountId: serverKeypair.publicKey(), homeDomains: homeDomain, webAuthDomain: homeDomain }),
+      verifyChallenge('notbase64atall!!!', {
+        serverAccountId: serverKeypair.publicKey(),
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+      }),
     ]);
 
     for (const result of failureCases) {
@@ -576,5 +597,87 @@ describe('verifyChallenge - first operation source must be the client', () => {
 
     expect(result.valid).toBe(false);
     expect(result.address).toBe('');
+  });
+});
+
+describe('verifyChallenge clock skew without patching global Date.now (Issue #1193)', () => {
+  const homeDomain = 'example.com';
+
+  function createSignedChallenge(serverKeypair: Keypair, clientKeypair: Keypair) {
+    const generated = generateChallenge(clientKeypair.publicKey(), serverKeypair, {
+      homeDomain,
+      webAuthDomain: homeDomain,
+      networkPassphrase: Networks.TESTNET,
+      timeoutSeconds: 300,
+    });
+    const tx = new Transaction(generated.transactionXDR, Networks.TESTNET);
+    tx.sign(clientKeypair);
+    return {
+      xdr: tx.toXDR(),
+      minTime: Number.parseInt(tx.timeBounds!.minTime, 10),
+      maxTime: Number.parseInt(tx.timeBounds!.maxTime, 10),
+    };
+  }
+
+  it('never patches or mutates Date.now even when clockSkewToleranceSec is non-zero', async () => {
+    const serverKeypair = Keypair.random();
+    const clientKeypair = Keypair.random();
+    const { xdr, maxTime } = createSignedChallenge(serverKeypair, clientKeypair);
+
+    const originalDateNow = Date.now;
+    const descriptor = Object.getOwnPropertyDescriptor(Date, 'now')!;
+    // Lock Date.now as non-writable so any attempt to reassign it throws TypeError
+    Object.defineProperty(Date, 'now', { ...descriptor, writable: false });
+
+    try {
+      const result = await verifyChallenge(xdr, {
+        serverAccountId: serverKeypair.publicKey(),
+        networkPassphrase: Networks.TESTNET,
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+        clockSkewToleranceSec: 120,
+        now: () => (maxTime + 360) * 1000, // inside 300s SDK grace + 120s tolerance
+      });
+
+      expect(result.valid).toBe(true);
+      expect(Date.now).toBe(originalDateNow);
+    } finally {
+      Object.defineProperty(Date, 'now', descriptor);
+    }
+  });
+
+  it('evaluates early, in-range, and late timestamps against injected now and clockSkewToleranceSec', async () => {
+    const serverKeypair = Keypair.random();
+    const clientKeypair = Keypair.random();
+    const { xdr, minTime, maxTime } = createSignedChallenge(serverKeypair, clientKeypair);
+    const toleranceSec = 60;
+    const totalGrace = 300 + toleranceSec; // 360s
+
+    const checkAt = (sec: number) =>
+      verifyChallenge(xdr, {
+        serverAccountId: serverKeypair.publicKey(),
+        networkPassphrase: Networks.TESTNET,
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+        clockSkewToleranceSec: toleranceSec,
+        now: () => sec * 1000,
+      });
+
+    // Too early (1s before minTime - 360s)
+    expect(await checkAt(minTime - totalGrace - 1)).toMatchObject({
+      valid: false,
+      errorCode: 'CHALLENGE_EXPIRED',
+    });
+    // Early boundary (exactly minTime - 360s) -> accepted
+    expect((await checkAt(minTime - totalGrace)).valid).toBe(true);
+    // In-range -> accepted
+    expect((await checkAt(Math.floor((minTime + maxTime) / 2))).valid).toBe(true);
+    // Late boundary (exactly maxTime + 360s) -> accepted
+    expect((await checkAt(maxTime + totalGrace)).valid).toBe(true);
+    // Too late (1s after maxTime + 360s) -> rejected
+    expect(await checkAt(maxTime + totalGrace + 1)).toMatchObject({
+      valid: false,
+      errorCode: 'CHALLENGE_EXPIRED',
+    });
   });
 });
