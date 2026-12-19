@@ -4,6 +4,7 @@ import {
   InvalidClientAddressError,
   InvalidDomainError,
   InvalidMemoError,
+  InvalidTimeoutError,
   resolveHomeDomain,
   ServerKeypairCannotSignError,
   UnknownHomeDomainError,
@@ -238,5 +239,25 @@ describe('resolveHomeDomain', () => {
     expect(resolveHomeDomain(undefined, 'example.com')).toBe('example.com');
     expect(resolveHomeDomain('example.com', 'example.com')).toBe('example.com');
     expect(() => resolveHomeDomain('other.com', 'example.com')).toThrow(UnknownHomeDomainError);
+  });
+});
+
+describe('generateChallenge timeoutSec validation (Issue #1199)', () => {
+  it.each([0.5, 1.5, 299.9, 0, -10, Number.NaN, Number.POSITIVE_INFINITY, 3601])(
+    'rejects invalid or fractional timeoutSec %p with InvalidTimeoutError',
+    (timeoutSec) => {
+      expect(() =>
+        generateChallenge(Keypair.random().publicKey(), Keypair.random(), { timeoutSec }),
+      ).toThrow(InvalidTimeoutError);
+    },
+  );
+
+  it('accepts integer timeoutSec values in [1, MAX_TIMEOUT_SECONDS]', () => {
+    expect(() =>
+      generateChallenge(Keypair.random().publicKey(), Keypair.random(), { timeoutSec: 1 }),
+    ).not.toThrow();
+    expect(() =>
+      generateChallenge(Keypair.random().publicKey(), Keypair.random(), { timeoutSec: 3600 }),
+    ).not.toThrow();
   });
 });

@@ -50,7 +50,9 @@ export class InvalidClientAddressError extends Error {
  */
 export class InvalidMemoError extends Error {
   constructor(memo: string) {
-    super(`Invalid memo: "${memo}" must be a numeric string representing a 64-bit unsigned integer`);
+    super(
+      `Invalid memo: "${memo}" must be a numeric string representing a 64-bit unsigned integer`,
+    );
     this.name = 'InvalidMemoError';
   }
 }
@@ -101,7 +103,7 @@ export class MemoWithMuxedAccountError extends Error {
 export class InvalidTimeoutError extends Error {
   constructor(value: number) {
     super(
-      `sep10-auth: timeoutSec must be a finite number greater than 0 and at most ${MAX_TIMEOUT_SECONDS}, got ${value}`,
+      `sep10-auth: timeoutSec must be a finite integer greater than 0 and at most ${MAX_TIMEOUT_SECONDS}, got ${value}`,
     );
     this.name = 'InvalidTimeoutError';
   }
@@ -361,7 +363,11 @@ export function generateChallenge(
 
   const networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
   const timeoutSeconds = options.timeoutSec ?? options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > MAX_TIMEOUT_SECONDS) {
+  if (
+    !Number.isInteger(timeoutSeconds) ||
+    timeoutSeconds <= 0 ||
+    timeoutSeconds > MAX_TIMEOUT_SECONDS
+  ) {
     throw new InvalidTimeoutError(timeoutSeconds);
   }
 
