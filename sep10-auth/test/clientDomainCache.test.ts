@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { Keypair, StellarToml } from '@stellar/stellar-sdk';
 import {
   createCachedClientSigningKeyResolver,
   createClientDomainTomlResolver,
@@ -64,5 +65,61 @@ describe('client_domain signing key TTL cache (#993)', () => {
 
   it('provides a stellar.toml resolver helper', () => {
     expect(typeof createClientDomainTomlResolver()).toBe('function');
+  });
+
+  describe('createClientDomainTomlResolver timeout and key validation (Issue #1206)', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('passes timeoutMs (default 5000ms and custom) to StellarToml.Resolver.resolve and returns a valid public key', async () => {
+      const validKey = Keypair.random().publicKey();
+      const spy = jest
+        .spyOn(StellarToml.Resolver, 'resolve')
+        .mockResolvedValue({ SIGNING_KEY: validKey });
+
+      const defaultResolver = createClientDomainTomlResolver();
+      expect(await defaultResolver('wallet.example.com')).toBe(validKey);
+      expect(spy).toHaveBeenLastCalledWith('wallet.example.com', { timeout: 5000 });
+
+      const customResolver = createClientDomainTomlResolver({ timeoutMs: 1500 });
+      expect(await customResolver('wallet.example.com')).toBe(validKey);
+      expect(spy).toHaveBeenLastCalledWith('wallet.example.com', { timeout: 1500 });
+    });
+
+    it('propagates timeout errors from StellarToml.Resolver.resolve', async () => {
+      jest
+        .spyOn(StellarToml.Resolver, 'resolve')
+        .mockRejectedValue(new Error('timeout of 1000ms exceeded'));
+
+      const resolver = createClientDomainTomlResolver({ timeoutMs: 1000 });
+      await expect(resolver('slow.example.com')).rejects.toThrow(/timeout of 1000ms exceeded/);
+    });
+
+    it('rejects malformed or missing SIGNING_KEY values', async () => {
+      const spy = jest.spyOn(StellarToml.Resolver, 'resolve');
+      const resolver = createClientDomainTomlResolver();
+
+      // Typo / invalid checksum
+      spy.mockResolvedValueOnce({ SIGNING_KEY: 'GNOTAVALIDSTELLARKEY' });
+      await expect(resolver('typo.example.com')).rejects.toThrow(/invalid SIGNING_KEY/i);
+
+      // Secret key accidentally published instead of public key
+      spy.mockResolvedValueOnce({ SIGNING_KEY: Keypair.random().secret() });
+      await expect(resolver('leaked.example.com')).rejects.toThrow(/invalid SIGNING_KEY/i);
+
+      // Missing SIGNING_KEY
+      spy.mockResolvedValueOnce({});
+      await expect(resolver('empty.example.com')).rejects.toThrow(/no SIGNING_KEY/i);
+    });
+
+    it('validates timeoutMs at construction time', () => {
+      expect(() => createClientDomainTomlResolver({ timeoutMs: 0 })).toThrow(/timeoutMs/);
+      expect(() => createClientDomainTomlResolver({ timeoutMs: -500 })).toThrow(/timeoutMs/);
+      expect(() => createClientDomainTomlResolver({ timeoutMs: Number.NaN })).toThrow(/timeoutMs/);
+      expect(() => createClientDomainTomlResolver({ timeoutMs: Number.POSITIVE_INFINITY })).toThrow(
+        /timeoutMs/,
+      );
+    });
   });
 });

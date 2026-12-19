@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { StellarToml } from '@stellar/stellar-sdk';
+import { StellarToml, StrKey } from '@stellar/stellar-sdk';
 
 /** Resolves the `SIGNING_KEY` published by a wallet's `client_domain`. */
 export type ClientSigningKeyResolver = (clientDomain: string) => string | Promise<string>;
@@ -89,17 +89,42 @@ export function createCachedClientSigningKeyResolver(
   return cached;
 }
 
+export interface ClientDomainTomlResolverOptions {
+  /**
+   * Maximum time in milliseconds to wait for `stellar.toml` resolution.
+   * Passed through to `StellarToml.Resolver.resolve`.
+   * @default 5000
+   */
+  timeoutMs?: number;
+}
+
+const DEFAULT_TOML_TIMEOUT_MS = 5_000;
+
 /**
  * Resolves a wallet's `SIGNING_KEY` from `https://<domain>/.well-known/stellar.toml`
- * using the Stellar SDK. Pair it with {@link createCachedClientSigningKeyResolver}
- * to avoid a network fetch on every challenge.
+ * using the Stellar SDK, enforcing a request timeout and verifying that
+ * `SIGNING_KEY` is a valid Stellar Ed25519 public key (`G...`). Pair it with
+ * {@link createCachedClientSigningKeyResolver} to avoid a network fetch on
+ * every challenge.
  */
-export function createClientDomainTomlResolver(): ClientSigningKeyResolver {
+export function createClientDomainTomlResolver(
+  options: ClientDomainTomlResolverOptions = {},
+): ClientSigningKeyResolver {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TOML_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('sep10-auth: clientDomainTomlResolver.timeoutMs must be a positive number');
+  }
+
   return async (clientDomain: string) => {
-    const toml = await StellarToml.Resolver.resolve(clientDomain);
-    const signingKey = (toml as { SIGNING_KEY?: string }).SIGNING_KEY;
-    if (!signingKey) {
+    const toml = await StellarToml.Resolver.resolve(clientDomain, { timeout: timeoutMs });
+    const signingKey = (toml as { SIGNING_KEY?: unknown }).SIGNING_KEY;
+    if (typeof signingKey !== 'string' || signingKey.length === 0) {
       throw new Error(`sep10-auth: no SIGNING_KEY in stellar.toml for "${clientDomain}"`);
+    }
+    if (!StrKey.isValidEd25519PublicKey(signingKey)) {
+      throw new Error(
+        `sep10-auth: invalid SIGNING_KEY in stellar.toml for "${clientDomain}": must be a valid Stellar Ed25519 public key`,
+      );
     }
     return signingKey;
   };
