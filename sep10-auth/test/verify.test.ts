@@ -1,6 +1,14 @@
 ///<reference types="jest" />
 import { randomBytes } from 'crypto';
-import { Account, Keypair, Networks, Operation, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
+import {
+  Account,
+  Keypair,
+  MuxedAccount,
+  Networks,
+  Operation,
+  Transaction,
+  TransactionBuilder,
+} from '@stellar/stellar-sdk';
 import { generateChallenge } from '../src/challenge';
 import { verifyChallenge, VerifyErrorCode } from '../src/verify';
 
@@ -32,7 +40,9 @@ describe('verifyChallenge', () => {
       webAuthDomain: homeDomain,
     };
 
-    expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '123456789' })).valid).toBe(true);
+    expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '123456789' })).valid).toBe(
+      true,
+    );
     expect((await verifyChallenge(signedXDR, { ...base, expectedMemo: '999' })).valid).toBe(false);
   });
 
@@ -418,11 +428,23 @@ describe('verifyChallenge — typed error codes (#37)', () => {
     const serverKeypair = Keypair.random();
     const failureCases = await Promise.all([
       // invalid serverAccountId
-      verifyChallenge('garbage', { serverAccountId: 'bad', homeDomains: homeDomain, webAuthDomain: homeDomain }),
+      verifyChallenge('garbage', {
+        serverAccountId: 'bad',
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+      }),
       // invalid domain format
-      verifyChallenge('garbage', { serverAccountId: serverKeypair.publicKey(), homeDomains: 'https://bad.com', webAuthDomain: homeDomain }),
+      verifyChallenge('garbage', {
+        serverAccountId: serverKeypair.publicKey(),
+        homeDomains: 'https://bad.com',
+        webAuthDomain: homeDomain,
+      }),
       // garbage XDR
-      verifyChallenge('notbase64atall!!!', { serverAccountId: serverKeypair.publicKey(), homeDomains: homeDomain, webAuthDomain: homeDomain }),
+      verifyChallenge('notbase64atall!!!', {
+        serverAccountId: serverKeypair.publicKey(),
+        homeDomains: homeDomain,
+        webAuthDomain: homeDomain,
+      }),
     ]);
 
     for (const result of failureCases) {
@@ -576,5 +598,66 @@ describe('verifyChallenge - first operation source must be the client', () => {
 
     expect(result.valid).toBe(false);
     expect(result.address).toBe('');
+  });
+});
+
+describe('verifyChallenge account, baseAccount, and muxedId fields (Issue #1190)', () => {
+  const testHomeDomain = 'example.com';
+
+  it('populates account and baseAccount equal to the G... address and omits muxedId on plain login', async () => {
+    const serverKeypair = Keypair.random();
+    const clientKeypair = Keypair.random();
+    const generated = generateChallenge(clientKeypair.publicKey(), serverKeypair, {
+      homeDomain: testHomeDomain,
+      webAuthDomain: testHomeDomain,
+      networkPassphrase: Networks.TESTNET,
+    });
+    const tx = new Transaction(generated.transactionXDR, Networks.TESTNET);
+    tx.sign(clientKeypair);
+
+    const result = await verifyChallenge(tx.toXDR(), {
+      serverAccountId: serverKeypair.publicKey(),
+      networkPassphrase: Networks.TESTNET,
+      homeDomains: testHomeDomain,
+      webAuthDomain: testHomeDomain,
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.address).toBe(clientKeypair.publicKey());
+    expect(result.account).toBe(clientKeypair.publicKey());
+    expect(result.baseAccount).toBe(clientKeypair.publicKey());
+    expect(result.muxedId).toBeUndefined();
+    expect('muxedId' in result).toBe(false);
+  });
+
+  it('populates account (M...), baseAccount (G...), and 64-bit muxedId on muxed login', async () => {
+    const serverKeypair = Keypair.random();
+    const clientKeypair = Keypair.random();
+    const expectedMuxedId = '18446744073709551615';
+    const muxedAddress = new MuxedAccount(
+      new Account(clientKeypair.publicKey(), '0'),
+      expectedMuxedId,
+    ).accountId();
+
+    const generated = generateChallenge(muxedAddress, serverKeypair, {
+      homeDomain: testHomeDomain,
+      webAuthDomain: testHomeDomain,
+      networkPassphrase: Networks.TESTNET,
+    });
+    const tx = new Transaction(generated.transactionXDR, Networks.TESTNET);
+    tx.sign(clientKeypair);
+
+    const result = await verifyChallenge(tx.toXDR(), {
+      serverAccountId: serverKeypair.publicKey(),
+      networkPassphrase: Networks.TESTNET,
+      homeDomains: testHomeDomain,
+      webAuthDomain: testHomeDomain,
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.address).toBe(muxedAddress);
+    expect(result.account).toBe(muxedAddress);
+    expect(result.baseAccount).toBe(clientKeypair.publicKey());
+    expect(result.muxedId).toBe(expectedMuxedId);
   });
 });
