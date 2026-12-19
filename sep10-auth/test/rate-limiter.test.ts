@@ -68,7 +68,10 @@ describe('rateLimiter', () => {
 
   describe('standardHeaders', () => {
     function headersSetOn(r: Response): Record<string, string> {
-      return Object.assign({}, ...(r.set as jest.Mock).mock.calls.map(([h]) => (typeof h === 'object' ? h : {})));
+      return Object.assign(
+        {},
+        ...(r.set as jest.Mock).mock.calls.map(([h]) => (typeof h === 'object' ? h : {})),
+      );
     }
 
     it('sets RateLimit-* headers on allowed responses and decrements remaining', async () => {
@@ -150,10 +153,7 @@ describe('rateLimiter', () => {
         details: expect.objectContaining({ retryAfter: expect.any(Number) }),
       }),
     );
-    expect(res.set).toHaveBeenCalledWith(
-      'Retry-After',
-      expect.any(String),
-    );
+    expect(res.set).toHaveBeenCalledWith('Retry-After', expect.any(String));
   });
 
   it('resets the counter after the window expires', async () => {
@@ -239,21 +239,13 @@ describe('rateLimiter', () => {
   });
 
   it('throws at construction time for non-positive maxRequests', () => {
-    expect(() => rateLimiter({ maxRequests: 0 })).toThrow(
-      /maxRequests.*positive integer/i,
-    );
-    expect(() => rateLimiter({ maxRequests: -1 })).toThrow(
-      /maxRequests.*positive integer/i,
-    );
+    expect(() => rateLimiter({ maxRequests: 0 })).toThrow(/maxRequests.*positive integer/i);
+    expect(() => rateLimiter({ maxRequests: -1 })).toThrow(/maxRequests.*positive integer/i);
   });
 
   it('throws at construction time for non-positive windowMs', () => {
-    expect(() => rateLimiter({ windowMs: 0 })).toThrow(
-      /windowMs.*positive integer/i,
-    );
-    expect(() => rateLimiter({ windowMs: -100 })).toThrow(
-      /windowMs.*positive integer/i,
-    );
+    expect(() => rateLimiter({ windowMs: 0 })).toThrow(/windowMs.*positive integer/i);
+    expect(() => rateLimiter({ windowMs: -100 })).toThrow(/windowMs.*positive integer/i);
   });
 
   it('uses a custom store implementation', async () => {
@@ -383,6 +375,48 @@ describe('rateLimiter', () => {
       await settle();
 
       expect(next).toHaveBeenCalledWith(error);
+    });
+  });
+
+  describe('shared InMemoryRateLimitStore shortest-window sweep (Issue #1212)', () => {
+    it('reschedules sweep to the shorter window and evicts short-lived keys without evicting long-lived keys', async () => {
+      const sharedStore = new InMemoryRateLimitStore();
+      const internalMap = (sharedStore as unknown as { store: Map<string, unknown> }).store;
+
+      const longLimiter = rateLimiter({
+        store: sharedStore,
+        windowMs: 3_600_000, // 1 hour
+        maxRequests: 1,
+        keyGenerator: (r) => `long:${r.ip}`,
+      });
+      const shortLimiter = rateLimiter({
+        store: sharedStore,
+        windowMs: 10_000, // 10 seconds
+        maxRequests: 2,
+        keyGenerator: (r) => `short:${r.ip}`,
+      });
+
+      // 1. Long-window limiter hits the store first (initializes 1-hour timer)
+      await invokeMiddleware(longLimiter, mockRequest({ ip: '10.0.0.1' }), mockResponse(), next);
+      expect(internalMap.has('long:10.0.0.1')).toBe(true);
+
+      // 2. Short-window limiter shares the store (must tighten sweep interval to 10s)
+      await invokeMiddleware(shortLimiter, mockRequest({ ip: '10.0.0.2' }), mockResponse(), next);
+      expect(internalMap.has('short:10.0.0.2')).toBe(true);
+
+      // 3. Advance 30s (> 2 * 10s, << 2 * 1h): short-lived key must be swept, long-lived key must remain!
+      jest.advanceTimersByTime(30_000);
+      expect(internalMap.has('short:10.0.0.2')).toBe(false);
+      expect(internalMap.has('long:10.0.0.1')).toBe(true);
+
+      // Verify long-lived limiter still enforces its 1-hour limit (2nd request blocked)
+      const longRes2 = mockResponse();
+      await invokeMiddleware(longLimiter, mockRequest({ ip: '10.0.0.1' }), longRes2, next);
+      expect(longRes2.status).toHaveBeenCalledWith(429);
+
+      // 4. Once all keys expire (2 hours later), the store becomes empty and stops the timer
+      jest.advanceTimersByTime(7_200_000);
+      expect(internalMap.size).toBe(0);
     });
   });
 });

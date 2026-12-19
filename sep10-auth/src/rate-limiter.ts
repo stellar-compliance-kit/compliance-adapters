@@ -68,6 +68,8 @@ interface RateLimitEntry {
   curCount: number;
   /** Request count in the previous bucket. */
   prevCount: number;
+  /** Window duration (ms) for this key, used for per-key expiry on sweep. */
+  windowMs: number;
 }
 
 const DEFAULT_WINDOW_MS = 60_000; // 1 minute
@@ -94,6 +96,7 @@ function defaultKeyGenerator(req: import('express').Request): string {
 export class InMemoryRateLimitStore implements RateLimitStore {
   private readonly store = new Map<string, RateLimitEntry>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private sweepIntervalMs: number | undefined;
   private readonly maxKeys: number | undefined;
 
   constructor(maxKeys?: number) {
@@ -110,12 +113,7 @@ export class InMemoryRateLimitStore implements RateLimitStore {
    * console.log(decision.allowed, decision.count);
    * ```
    */
-  consume(
-    key: string,
-    now: number,
-    windowMs: number,
-    maxRequests: number,
-  ): RateLimitDecision {
+  consume(key: string, now: number, windowMs: number, maxRequests: number): RateLimitDecision {
     this.ensureSweepTimer(windowMs);
 
     let entry = this.store.get(key);
@@ -125,8 +123,10 @@ export class InMemoryRateLimitStore implements RateLimitStore {
         const oldest = this.store.keys().next().value;
         if (oldest !== undefined) this.store.delete(oldest);
       }
-      entry = { bucketStart: now, curCount: 0, prevCount: 0 };
+      entry = { bucketStart: now, curCount: 0, prevCount: 0, windowMs };
       this.store.set(key, entry);
+    } else {
+      entry.windowMs = windowMs;
     }
 
     const elapsed = now - entry.bucketStart;
@@ -161,27 +161,53 @@ export class InMemoryRateLimitStore implements RateLimitStore {
   }
 
   private ensureSweepTimer(windowMs: number): void {
-    if (this.sweepTimer) return;
+    if (this.sweepTimer && this.sweepIntervalMs !== undefined && this.sweepIntervalMs <= windowMs) {
+      return;
+    }
+    this.scheduleSweep(windowMs);
+  }
+
+  private scheduleSweep(intervalMs: number): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+    }
+    this.sweepIntervalMs = intervalMs;
     this.sweepTimer = setInterval(() => {
-      const now = Date.now();
-      for (const [key, entry] of this.store) {
-        if (now - entry.bucketStart >= windowMs * 2) {
-          this.store.delete(key);
-        }
-      }
-    }, windowMs);
+      this.sweep();
+    }, intervalMs);
 
     if (this.sweepTimer.unref) {
       this.sweepTimer.unref();
+    }
+  }
+
+  private sweep(): void {
+    const now = Date.now();
+    let shortestActiveWindow: number | undefined;
+
+    for (const [key, entry] of this.store) {
+      if (now - entry.bucketStart >= entry.windowMs * 2) {
+        this.store.delete(key);
+      } else if (shortestActiveWindow === undefined || entry.windowMs < shortestActiveWindow) {
+        shortestActiveWindow = entry.windowMs;
+      }
+    }
+
+    if (shortestActiveWindow === undefined) {
+      if (this.sweepTimer) {
+        clearInterval(this.sweepTimer);
+        this.sweepTimer = undefined;
+      }
+      this.sweepIntervalMs = undefined;
+    } else if (shortestActiveWindow !== this.sweepIntervalMs) {
+      this.scheduleSweep(shortestActiveWindow);
     }
   }
 }
 
 function validatePositiveInteger(value: number, optionName: string): void {
   if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(
-      `rateLimiter: "${optionName}" must be a positive integer. Received ${value}.`,
-    );
+    throw new Error(`rateLimiter: "${optionName}" must be a positive integer. Received ${value}.`);
   }
 }
 
@@ -254,18 +280,11 @@ export function rateLimiter(options: RateLimiterOptions = {}): RequestHandler {
           });
         }
         if (!decision.allowed) {
-          const retryAfter = Math.max(
-            1,
-            Math.ceil((decision.resetAt - now) / 1000),
-          );
+          const retryAfter = Math.max(1, Math.ceil((decision.resetAt - now) / 1000));
           res
             .status(429)
             .set('Retry-After', String(retryAfter))
-            .json(makeErrorBody(
-              'Too many requests',
-              'rate_limit_exceeded',
-              { retryAfter },
-            ));
+            .json(makeErrorBody('Too many requests', 'rate_limit_exceeded', { retryAfter }));
           return;
         }
         next();
