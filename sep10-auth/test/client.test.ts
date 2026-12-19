@@ -288,6 +288,55 @@ describe('authenticateWithSep10', () => {
     });
   });
 
+  describe('challenge URL construction with URL API (Issue #1201)', () => {
+    it('preserves existing query parameters on authEndpoint without duplicating "?"', async () => {
+      const { url, serverKeypair, close } = await startServer();
+      const client = Keypair.random();
+      const seenUrls: string[] = [];
+
+      const spyFetch = (input: string | URL | Request, init?: RequestInit) => {
+        seenUrls.push(String(input));
+        return globalThis.fetch(input, init);
+      };
+
+      try {
+        const endpointWithQuery = `${url}?version=2&tenant=acme`;
+        const token = await authenticateWithSep10({
+          authEndpoint: endpointWithQuery,
+          keypair: client,
+          homeDomain: HOME_DOMAIN,
+          serverAccountId: serverKeypair.publicKey(),
+          networkPassphrase: Networks.TESTNET,
+          fetch: spyFetch as typeof globalThis.fetch,
+        });
+
+        expect(typeof token).toBe('string');
+        expect(seenUrls[0].split('?')).toHaveLength(2);
+        const parsed = new URL(seenUrls[0]);
+        expect(parsed.searchParams.get('version')).toBe('2');
+        expect(parsed.searchParams.get('tenant')).toBe('acme');
+        expect(parsed.searchParams.get('account')).toBe(client.publicKey());
+        expect(parsed.searchParams.get('home_domain')).toBe(HOME_DOMAIN);
+      } finally {
+        await close();
+      }
+    });
+
+    it('throws CHALLENGE_REQUEST_FAILED when authEndpoint is not a valid URL', async () => {
+      await expect(
+        authenticateWithSep10({
+          authEndpoint: 'not a valid url',
+          keypair: Keypair.random(),
+          homeDomain: HOME_DOMAIN,
+          serverAccountId: Keypair.random().publicKey(),
+        }),
+      ).rejects.toMatchObject({
+        name: 'Sep10ClientError',
+        code: 'CHALLENGE_REQUEST_FAILED',
+      });
+    });
+  });
+
   describe('Sep10ClientError', () => {
     it('exposes a stable code and message', () => {
       const err = new Sep10ClientError('test message', 'NETWORK_MISMATCH');
