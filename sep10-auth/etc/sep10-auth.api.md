@@ -8,7 +8,28 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { Logger } from '@compliance-adapters/logger';
 import { Request as Request_2 } from 'express';
 import { RequestHandler } from 'express';
-import type { Router } from 'express';
+import { Router } from 'express';
+
+// @public
+export type AccountLoader = (accountId: string) => Promise<AccountRecord | null>;
+
+// @public
+export interface AccountRecord {
+    account_id: string;
+    signers: Array<{
+        key: string;
+        weight: number;
+        type: string;
+    }>;
+    thresholds: {
+        low_threshold: number;
+        med_threshold: number;
+        high_threshold: number;
+    };
+}
+
+// @public
+export function applyRevocationStore(result: AuthenticateRequestResult, options: Sep10MiddlewareOptions): Promise<AuthenticateRequestResult>;
 
 // @public
 export function assertBareDomain(name: string, value: string): void;
@@ -17,9 +38,13 @@ export function assertBareDomain(name: string, value: string): void;
 export function assertSep10MiddlewareOptions(options: Sep10MiddlewareOptions): string[];
 
 // @public
+export function authenticateRequest(headers: RequestHeaders, options: Sep10MiddlewareOptions): Promise<AuthenticateRequestResult>;
+
+// @public
 export type AuthenticateRequestResult = {
     ok: true;
     address: string;
+    jti?: string;
 } | {
     ok: false;
     error: BearerErrorCode;
@@ -31,6 +56,44 @@ export type AuthenticateRequestResult = {
 
 // @public
 export type BearerErrorCode = 'invalid_request' | 'invalid_token';
+
+// @public (undocumented)
+export interface CachedClientSigningKeyResolver extends ClientSigningKeyResolver {
+    clear(): void;
+    getStats(): {
+        hits: number;
+        misses: number;
+        size: number;
+    };
+}
+
+// @public (undocumented)
+export interface ClientDomainCacheMetrics {
+    increment?: (outcome: 'hit' | 'miss') => void;
+}
+
+// @public (undocumented)
+export interface ClientDomainCacheOptions {
+    maxSize?: number;
+    metrics?: ClientDomainCacheMetrics;
+    now?: () => number;
+    ttlMs?: number;
+}
+
+// @public
+export type ClientSigningKeyResolver = (clientDomain: string) => string | Promise<string>;
+
+// @public
+export function createCachedClientSigningKeyResolver(resolve: ClientSigningKeyResolver, options?: ClientDomainCacheOptions): CachedClientSigningKeyResolver;
+
+// @public
+export function createClientDomainTomlResolver(): ClientSigningKeyResolver;
+
+// @public
+export function createIntrospectionRouter(options: IntrospectionRouterOptions): Router;
+
+// @public
+export function createSep10Middleware(options: Sep10MiddlewareOptions): RequestHandler;
 
 // @public
 export function createSep10Router(options: Sep10RouterOptions): Router;
@@ -64,26 +127,22 @@ export interface GeneratedChallenge {
     transactionXDR: string;
 }
 
-// @public (undocumented)
+// @public
 export class InMemoryRateLimitStore implements RateLimitStore {
-    // (undocumented)
+    constructor(maxKeys?: number);
     consume(key: string, now: number, windowMs: number, maxRequests: number): RateLimitDecision;
 }
 
-// @public (undocumented)
+// @public
 export class InMemoryRevocationStore implements RevocationStore {
     constructor(options?: InMemoryRevocationStoreOptions);
-    // (undocumented)
     isRevoked(address: string): boolean;
-    // (undocumented)
     isTokenRevoked(jti: string): boolean;
     list(): string[];
-    // (undocumented)
     revoke(address: string, until?: Date): void;
     revokeToken(jti: string, expiresAt: Date): void;
     size(): number;
     tokenSize(): number;
-    // (undocumented)
     unrevoke(address: string): void;
 }
 
@@ -93,29 +152,60 @@ export interface InMemoryRevocationStoreOptions {
 }
 
 // @public (undocumented)
+export interface IntrospectionResult {
+    // (undocumented)
+    active: boolean;
+    // (undocumented)
+    client_domain?: string;
+    // (undocumented)
+    exp?: number;
+    // (undocumented)
+    iat?: number;
+    // (undocumented)
+    iss?: string;
+    // (undocumented)
+    jti?: string;
+    // (undocumented)
+    sub?: string;
+}
+
+// @public (undocumented)
+export interface IntrospectionRouterOptions {
+    introspectionSecret: string;
+    jwtSecret: string;
+    revocationStore?: RevocationStore;
+}
+
+// @public
+export function introspectToken(token: string, secret: string | Buffer, store?: RevocationStore, options?: VerifyJwtOptions): Promise<IntrospectionResult>;
+
+// @public
 export class InvalidClientAddressError extends Error {
     constructor(address: string);
 }
 
-// @public (undocumented)
+// @public
 export class InvalidDomainError extends Error {
     constructor(name: string, value: string);
 }
 
-// @public (undocumented)
+// @public
 export class InvalidMemoError extends Error {
     constructor(memo: string);
 }
 
-// @public (undocumented)
+// @public
 export class InvalidTimeoutError extends Error {
     constructor(value: number);
 }
 
 // @public
-export function issueJwt(options: IssueJwtOptions): string;
+export function isAuthorizedIntrospectionCaller(providedSecret: string | undefined, expectedSecret: string): boolean;
 
 // @public
+export function issueJwt(options: IssueJwtOptions): string;
+
+// @public (undocumented)
 export interface IssueJwtOptions {
     clientDomain?: string;
     expiresInSeconds?: number;
@@ -126,12 +216,25 @@ export interface IssueJwtOptions {
     subject: string;
 }
 
+// @public (undocumented)
+export interface JwtClaims {
+    client_domain?: string;
+    exp: number;
+    iat?: number;
+    iss?: string;
+    jti?: string;
+    sub: string;
+}
+
 export { Logger }
+
+// @public
+export function makeErrorBody(error: string, code: Sep10ErrorCode, details?: Record<string, unknown>): Sep10ErrorBody;
 
 // @public
 export const MAX_TIMEOUT_SECONDS = 3600;
 
-// @public (undocumented)
+// @public
 export class MemoWithMuxedAccountError extends Error {
     constructor();
 }
@@ -165,9 +268,11 @@ export function rateLimiter(options?: RateLimiterOptions): RequestHandler;
 export interface RateLimiterOptions {
     // (undocumented)
     keyGenerator?: (req: Request_2) => string;
+    maxKeys?: number;
     // (undocumented)
     maxRequests?: number;
     skip?: (req: Request_2) => boolean | Promise<boolean>;
+    standardHeaders?: boolean;
     // (undocumented)
     store?: RateLimitStore;
     // (undocumented)
@@ -197,6 +302,19 @@ export interface RevocationStore {
 }
 
 // @public (undocumented)
+export const REVOKED_PREFIX = "revoked:";
+
+// @public
+export interface Sep10ErrorBody {
+    code: Sep10ErrorCode;
+    details?: Record<string, unknown>;
+    error: string;
+}
+
+// @public
+export type Sep10ErrorCode = 'missing_token' | 'malformed_token' | 'token_too_large' | 'invalid_token' | 'token_revoked' | 'rate_limit_exceeded' | 'missing_account' | 'invalid_account' | 'invalid_home_domain' | 'client_domain_unsupported' | 'invalid_client_domain' | 'invalid_memo' | 'invalid_domain' | 'missing_transaction' | 'transaction_too_large' | 'invalid_transaction';
+
+// @public
 export interface Sep10MiddlewareOptions extends VerifyChallengeOptions {
     getToken?: (req: Request_2) => string | undefined;
     logger?: Logger;
@@ -206,7 +324,9 @@ export interface Sep10MiddlewareOptions extends VerifyChallengeOptions {
 
 // @public (undocumented)
 export interface Sep10RouterOptions {
+    accountLoader?: AccountLoader;
     challengeTimeoutSeconds?: number;
+    clientDomainCache?: ClientDomainCacheOptions;
     homeDomain: string | string[];
     issueToken?: (account: string, context: {
         clientDomain?: string;
@@ -225,21 +345,25 @@ export interface Sep10RouterOptions {
     webAuthDomain?: string | string[];
 }
 
-// @public (undocumented)
+// @public
 export class ServerKeypairCannotSignError extends Error {
     constructor();
 }
 
-// @public (undocumented)
+// @internal
+export function _signJwtClaims(claims: Record<string, unknown>, secret: string | Buffer): string;
+
+// @public
 export class UnknownHomeDomainError extends Error {
     constructor(requested: string, configured: string[]);
 }
 
-// @public (undocumented)
-export function verifyChallenge(signedTransactionXDR: string, options: VerifyChallengeOptions): VerifyResult;
-
 // @public
+export function verifyChallenge(signedTransactionXDR: string, options: VerifyChallengeOptions): Promise<VerifyResult>;
+
+// @public (undocumented)
 export interface VerifyChallengeOptions {
+    accountLoader?: AccountLoader;
     clockSkewToleranceSec?: number;
     expectedMemo?: string;
     // (undocumented)
@@ -254,6 +378,17 @@ export interface VerifyChallengeOptions {
 
 // @public
 export type VerifyErrorCode = 'INVALID_SERVER_ACCOUNT_ID' | 'INVALID_OPTIONS' | 'INVALID_CHALLENGE' | 'CHALLENGE_EXPIRED' | 'WRONG_SIGNER' | 'WRONG_DOMAIN' | 'MEMO_MISMATCH' | 'UNKNOWN';
+
+// @public
+export function verifyJwt(token: string, secret: string | Buffer, options?: VerifyJwtOptions): JwtClaims | null;
+
+// @public (undocumented)
+export interface VerifyJwtOptions {
+    now?: number;
+}
+
+// @public
+export function verifyRequestHeaders(headers: RequestHeaders, options: Sep10MiddlewareOptions): Promise<AuthenticateRequestResult>;
 
 // @public
 export interface VerifyResult {

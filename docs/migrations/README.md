@@ -6,6 +6,7 @@ Each major version has its own file, named after the version you are upgrading *
 
 - [`v0.md`](./v0.md) — upgrading to v0
 - [`v1.md`](./v1.md) — upgrading to v1
+- [`sep10-auth-jwt-revocation.md`](./sep10-auth-jwt-revocation.md) — consolidating `sep10-auth` JWT helpers and `RevocationStore`
 
 As new major versions are released, a corresponding `vN.md` file is added here (e.g. `v2.md`, `v3.md`, ...).
 

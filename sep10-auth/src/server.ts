@@ -4,12 +4,8 @@
  */
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import {
-  introspectToken,
-  isAuthorizedIntrospectionCaller,
-  createMemoryRevocationStore,
-  type RevocationStore,
-} from './token';
+import { introspectToken, isAuthorizedIntrospectionCaller } from './jwt';
+import { InMemoryRevocationStore, type RevocationStore } from './revocation';
 
 export interface IntrospectionRouterOptions {
   /** HMAC secret the SEP-10 tokens were signed with. */
@@ -19,7 +15,10 @@ export interface IntrospectionRouterOptions {
    * or `X-Introspect-Secret`) to call the endpoint.
    */
   introspectionSecret: string;
-  /** Revocation lookup; defaults to an in-memory store. */
+  /**
+   * Shared revocation store (the same {@link RevocationStore} used by the
+   * SEP-10 middleware and Fastify plugin). Defaults to an in-memory store.
+   */
   revocationStore?: RevocationStore;
 }
 
@@ -45,7 +44,7 @@ export function createIntrospectionRouter(options: IntrospectionRouterOptions): 
   if (!options.introspectionSecret) {
     throw new Error('sep10-auth: createIntrospectionRouter requires an introspectionSecret');
   }
-  const store = options.revocationStore ?? createMemoryRevocationStore();
+  const store = options.revocationStore ?? new InMemoryRevocationStore();
   const router = Router();
 
   const requireIntrospectAuth = (req: Request, res: Response, next: NextFunction): void => {
