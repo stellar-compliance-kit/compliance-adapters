@@ -55,8 +55,10 @@ export function createCachedClientSigningKeyResolver(
   }
   const now = options.now ?? Date.now;
   const cache = new Map<string, CacheEntry>();
+  const inflight = new Map<string, Promise<string>>();
   let hits = 0;
   let misses = 0;
+  let generation = 0;
 
   const cached = (async (clientDomain: string): Promise<string> => {
     const entry = cache.get(clientDomain);
@@ -70,22 +72,47 @@ export function createCachedClientSigningKeyResolver(
     }
     if (entry) cache.delete(clientDomain);
 
+    const existing = inflight.get(clientDomain);
+    if (existing) {
+      hits++;
+      options.metrics?.increment?.('hit');
+      return existing;
+    }
+
     misses++;
     options.metrics?.increment?.('miss');
-    const signingKey = await resolve(clientDomain);
-    if (typeof signingKey !== 'string' || signingKey.length === 0) {
-      throw new Error(`sep10-auth: no SIGNING_KEY for client_domain "${clientDomain}"`);
+    const callGeneration = generation;
+    const lookupPromise = (async () => {
+      const signingKey = await resolve(clientDomain);
+      if (typeof signingKey !== 'string' || signingKey.length === 0) {
+        throw new Error(`sep10-auth: no SIGNING_KEY for client_domain "${clientDomain}"`);
+      }
+      if (callGeneration === generation) {
+        cache.set(clientDomain, { signingKey, expiresAt: now() + ttlMs });
+        if (cache.size > maxSize) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+      }
+      return signingKey;
+    })();
+
+    inflight.set(clientDomain, lookupPromise);
+    try {
+      return await lookupPromise;
+    } finally {
+      if (inflight.get(clientDomain) === lookupPromise) {
+        inflight.delete(clientDomain);
+      }
     }
-    cache.set(clientDomain, { signingKey, expiresAt: now() + ttlMs });
-    if (cache.size > maxSize) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    return signingKey;
   }) as CachedClientSigningKeyResolver;
 
   cached.getStats = () => ({ hits, misses, size: cache.size });
-  cached.clear = () => cache.clear();
+  cached.clear = () => {
+    generation++;
+    cache.clear();
+    inflight.clear();
+  };
   return cached;
 }
 

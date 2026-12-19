@@ -65,4 +65,83 @@ describe('client_domain signing key TTL cache (#993)', () => {
   it('provides a stellar.toml resolver helper', () => {
     expect(typeof createClientDomainTomlResolver()).toBe('function');
   });
+
+  describe('in-flight deduplication (Issue #1205)', () => {
+    it('deduplicates N concurrent cold lookups for the same domain into a single resolver call', async () => {
+      let release!: (value: string) => void;
+      const loader = jest.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const cached = createCachedClientSigningKeyResolver(loader, { ttlMs: 60_000 });
+
+      const calls = Array.from({ length: 10 }, () => cached('wallet.example'));
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      release('GSHAREDKEY');
+      const results = await Promise.all(calls);
+      expect(results).toEqual(Array(10).fill('GSHAREDKEY'));
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      // Subsequent lookup is served from cache
+      expect(await cached('wallet.example')).toBe('GSHAREDKEY');
+      expect(loader).toHaveBeenCalledTimes(1);
+    });
+
+    it('deduplicates concurrent refreshes after TTL expiry without blocking different domains', async () => {
+      let clock = 1000;
+      const resolvers: Record<string, (v: string) => void> = {};
+      const loader = jest.fn(
+        (domain: string) =>
+          new Promise<string>((resolve) => {
+            resolvers[domain] = resolve;
+          }),
+      );
+      const cached = createCachedClientSigningKeyResolver(loader, {
+        ttlMs: 100,
+        now: () => clock,
+      });
+
+      const p1 = cached('a.example');
+      const p2 = cached('b.example');
+      expect(loader).toHaveBeenCalledTimes(2);
+      resolvers['a.example']('GA1');
+      resolvers['b.example']('GB1');
+      expect(await Promise.all([p1, p2])).toEqual(['GA1', 'GB1']);
+
+      // Expire TTL and fire 5 concurrent lookups for a.example
+      clock += 200;
+      const burst = Array.from({ length: 5 }, () => cached('a.example'));
+      expect(loader).toHaveBeenCalledTimes(3);
+      resolvers['a.example']('GA2');
+      expect(await Promise.all(burst)).toEqual(Array(5).fill('GA2'));
+    });
+
+    it('removes the in-flight entry on rejection so subsequent calls can retry', async () => {
+      let fail!: (err: Error) => void;
+      const loader = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((_, reject) => {
+              fail = reject;
+            }),
+        )
+        .mockResolvedValueOnce('GRECOVERED');
+      const cached = createCachedClientSigningKeyResolver(loader);
+
+      const c1 = cached('flaky.example');
+      const c2 = cached('flaky.example');
+      expect(loader).toHaveBeenCalledTimes(1);
+
+      fail(new Error('upstream timeout'));
+      await expect(Promise.all([c1, c2])).rejects.toThrow('upstream timeout');
+
+      // Retry after settlement triggers a fresh resolver call and succeeds
+      expect(await cached('flaky.example')).toBe('GRECOVERED');
+      expect(loader).toHaveBeenCalledTimes(2);
+    });
+  });
 });
