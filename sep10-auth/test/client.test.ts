@@ -288,6 +288,126 @@ describe('authenticateWithSep10', () => {
     });
   });
 
+  describe('timeout and AbortSignal support (Issue #1202)', () => {
+    function hangingFetch(_url: string | URL | Request, init?: RequestInit): Promise<Response> {
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+
+    it('throws Sep10ClientError with REQUEST_TIMEOUT when the GET challenge request times out', async () => {
+      const client = Keypair.random();
+      await expect(
+        authenticateWithSep10({
+          authEndpoint: 'https://anchor.example.com/auth',
+          keypair: client,
+          homeDomain: HOME_DOMAIN,
+          serverAccountId: Keypair.random().publicKey(),
+          timeoutMs: 25,
+          fetch: hangingFetch as typeof globalThis.fetch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'Sep10ClientError',
+        code: 'REQUEST_TIMEOUT',
+      });
+    });
+
+    it('throws Sep10ClientError with REQUEST_TIMEOUT when the POST token exchange times out', async () => {
+      const { url, serverKeypair, close } = await startServer();
+      const client = Keypair.random();
+      let calls = 0;
+
+      const fetchThatHangsOnPost = (input: string | URL | Request, init?: RequestInit) => {
+        calls++;
+        if (calls === 1) {
+          return globalThis.fetch(input, init);
+        }
+        return hangingFetch(input, init);
+      };
+
+      try {
+        await expect(
+          authenticateWithSep10({
+            authEndpoint: url,
+            keypair: client,
+            homeDomain: HOME_DOMAIN,
+            serverAccountId: serverKeypair.publicKey(),
+            networkPassphrase: Networks.TESTNET,
+            timeoutMs: 40,
+            fetch: fetchThatHangsOnPost as typeof globalThis.fetch,
+          }),
+        ).rejects.toMatchObject({
+          name: 'Sep10ClientError',
+          code: 'REQUEST_TIMEOUT',
+        });
+        expect(calls).toBe(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it('throws REQUEST_ABORTED immediately for a pre-aborted AbortSignal without calling fetch', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const fetchSpy = jest.fn();
+
+      await expect(
+        authenticateWithSep10({
+          authEndpoint: 'https://anchor.example.com/auth',
+          keypair: Keypair.random(),
+          homeDomain: HOME_DOMAIN,
+          serverAccountId: Keypair.random().publicKey(),
+          signal: controller.signal,
+          fetch: fetchSpy as unknown as typeof globalThis.fetch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'Sep10ClientError',
+        code: 'REQUEST_ABORTED',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('throws REQUEST_ABORTED when the caller aborts an in-flight request', async () => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 15);
+
+      await expect(
+        authenticateWithSep10({
+          authEndpoint: 'https://anchor.example.com/auth',
+          keypair: Keypair.random(),
+          homeDomain: HOME_DOMAIN,
+          serverAccountId: Keypair.random().publicKey(),
+          timeoutMs: 5_000,
+          signal: controller.signal,
+          fetch: hangingFetch as typeof globalThis.fetch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'Sep10ClientError',
+        code: 'REQUEST_ABORTED',
+      });
+    });
+
+    it('rejects non-positive or non-finite timeoutMs', async () => {
+      const client = Keypair.random();
+      const serverAccountId = Keypair.random().publicKey();
+      for (const bad of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(
+          authenticateWithSep10({
+            authEndpoint: 'https://anchor.example.com/auth',
+            keypair: client,
+            homeDomain: HOME_DOMAIN,
+            serverAccountId,
+            timeoutMs: bad,
+          }),
+        ).rejects.toThrow(/timeoutMs/i);
+      }
+    });
+  });
+
   describe('Sep10ClientError', () => {
     it('exposes a stable code and message', () => {
       const err = new Sep10ClientError('test message', 'NETWORK_MISMATCH');

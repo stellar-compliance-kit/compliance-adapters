@@ -51,6 +51,8 @@ export class Sep10ClientError extends Error {
  * | `INVALID_SERVER_SIGNATURE` | The challenge transaction is not signed by the server, or the home/web-auth domain does not match. |
  * | `ACCOUNT_MISMATCH` | The challenge was built for a different account than the one requested. |
  * | `TOKEN_EXCHANGE_FAILED` | The `POST /auth` request returned a non-200 status. |
+ * | `REQUEST_TIMEOUT` | A challenge or token exchange request exceeded `timeoutMs`. |
+ * | `REQUEST_ABORTED` | The request was cancelled via the caller-supplied `AbortSignal`. |
  *
  * @example
  * ```ts
@@ -70,7 +72,9 @@ export type Sep10ClientErrorCode =
   | 'NETWORK_MISMATCH'
   | 'INVALID_SERVER_SIGNATURE'
   | 'ACCOUNT_MISMATCH'
-  | 'TOKEN_EXCHANGE_FAILED';
+  | 'TOKEN_EXCHANGE_FAILED'
+  | 'REQUEST_TIMEOUT'
+  | 'REQUEST_ABORTED';
 
 /**
  * Options accepted by {@link authenticateWithSep10}.
@@ -141,8 +145,80 @@ export interface AuthenticateWithSep10Options {
    * when you need to customise headers, timeouts, etc.
    */
   fetch?: typeof globalThis.fetch;
+  /**
+   * Per-request timeout in milliseconds applied to both the challenge `GET`
+   * and token exchange `POST` requests (as well as `stellar.toml` resolution).
+   * @default 10000
+   */
+  timeoutMs?: number;
+  /**
+   * Optional `AbortSignal` allowing the caller to cancel the authentication
+   * flow across both HTTP requests.
+   */
+  signal?: AbortSignal;
   /** Injectable logger (`debug` / `info` / `warn` / `error`). */
   logger?: Logger;
+}
+
+const DEFAULT_CLIENT_TIMEOUT_MS = 10_000;
+
+async function fetchWithTimeout(
+  fetchFn: typeof globalThis.fetch,
+  url: string,
+  init: RequestInit | undefined,
+  opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    label: string;
+    failureCode: 'CHALLENGE_REQUEST_FAILED' | 'TOKEN_EXCHANGE_FAILED';
+  },
+): Promise<Response> {
+  if (opts.signal?.aborted) {
+    throw new Sep10ClientError(`${opts.label} aborted`, 'REQUEST_ABORTED');
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let abortedByCaller = false;
+
+  const onCallerAbort = (): void => {
+    abortedByCaller = true;
+    controller.abort(opts.signal?.reason);
+  };
+  if (opts.signal) {
+    opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, opts.timeoutMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) {
+      throw new Sep10ClientError(
+        `${opts.label} timed out after ${opts.timeoutMs}ms`,
+        'REQUEST_TIMEOUT',
+      );
+    }
+    if (abortedByCaller || opts.signal?.aborted) {
+      throw new Sep10ClientError(`${opts.label} aborted`, 'REQUEST_ABORTED');
+    }
+    throw new Sep10ClientError(
+      `${opts.label} failed: ${error instanceof Error ? error.message : String(error)}`,
+      opts.failureCode,
+    );
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal) {
+      opts.signal.removeEventListener('abort', onCallerAbort);
+    }
+  }
 }
 
 /**
@@ -225,6 +301,15 @@ export async function authenticateWithSep10(
     assertBareDomain('clientDomain', options.clientDomain);
   }
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('sep10-auth: timeoutMs must be a positive finite number');
+  }
+  const signal = options.signal;
+  if (signal?.aborted) {
+    throw new Sep10ClientError('SEP-10 authentication aborted', 'REQUEST_ABORTED');
+  }
+
   const networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
   const fetchFn = options.fetch ?? globalThis.fetch;
   const account = options.keypair.publicKey();
@@ -234,7 +319,7 @@ export async function authenticateWithSep10(
   if (!serverAccountId) {
     logger.debug('sep10-auth: resolving server signing key from stellar.toml', { homeDomain });
     try {
-      const toml = await StellarToml.Resolver.resolve(homeDomain);
+      const toml = await StellarToml.Resolver.resolve(homeDomain, { timeout: timeoutMs });
       serverAccountId = toml.SIGNING_KEY;
     } catch (error) {
       throw new Sep10ClientError(
@@ -269,15 +354,12 @@ export async function authenticateWithSep10(
   const challengeUrl = `${options.authEndpoint}?${params.toString()}`;
   logger.debug('sep10-auth: fetching challenge', { challengeUrl, account });
 
-  let getRes: Response;
-  try {
-    getRes = await fetchFn(challengeUrl);
-  } catch (error) {
-    throw new Sep10ClientError(
-      `Challenge request failed: ${error instanceof Error ? error.message : String(error)}`,
-      'CHALLENGE_REQUEST_FAILED',
-    );
-  }
+  const getRes = await fetchWithTimeout(fetchFn, challengeUrl, undefined, {
+    timeoutMs,
+    signal,
+    label: 'Challenge request',
+    failureCode: 'CHALLENGE_REQUEST_FAILED',
+  });
   if (!getRes.ok) {
     const body = await getRes.json().catch(() => ({}));
     throw new Sep10ClientError(
@@ -329,19 +411,21 @@ export async function authenticateWithSep10(
 
   // 5. Exchange the signed challenge for a JWT.
   logger.debug('sep10-auth: submitting signed challenge');
-  let postRes: Response;
-  try {
-    postRes = await fetchFn(options.authEndpoint, {
+  const postRes = await fetchWithTimeout(
+    fetchFn,
+    options.authEndpoint,
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ transaction: signedXDR }),
-    });
-  } catch (error) {
-    throw new Sep10ClientError(
-      `Token exchange failed: ${error instanceof Error ? error.message : String(error)}`,
-      'TOKEN_EXCHANGE_FAILED',
-    );
-  }
+    },
+    {
+      timeoutMs,
+      signal,
+      label: 'Token exchange',
+      failureCode: 'TOKEN_EXCHANGE_FAILED',
+    },
+  );
 
   if (!postRes.ok) {
     const body = await postRes.json().catch(() => ({}));
