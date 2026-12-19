@@ -144,6 +144,7 @@ function withClockSkewTolerance<T>(
  * | `WRONG_SIGNER` | The transaction was not signed by the expected client account. |
  * | `WRONG_DOMAIN` | None of the supplied `webAuthDomain` values matched the challenge. |
  * | `MEMO_MISMATCH` | `expectedMemo` was supplied but the transaction carries a different (or absent) memo. |
+ * | `ACCOUNT_LOAD_FAILED` | The configured `accountLoader` threw (e.g. Horizon unreachable); treat as a 503 server error rather than invalid credentials. |
  * | `UNKNOWN` | An unexpected error that does not map to any of the above categories. |
  */
 export type VerifyErrorCode =
@@ -154,6 +155,7 @@ export type VerifyErrorCode =
   | 'WRONG_SIGNER'
   | 'WRONG_DOMAIN'
   | 'MEMO_MISMATCH'
+  | 'ACCOUNT_LOAD_FAILED'
   | 'UNKNOWN';
 
 /**
@@ -202,7 +204,9 @@ function encodeMemo(memo: { type: string; value: unknown }): string {
   if (memo.value === null || memo.value === undefined) return '';
   if (Buffer.isBuffer(memo.value) || memo.value instanceof Uint8Array) {
     const buf = Buffer.from(memo.value);
-    return memo.type === 'hash' || memo.type === 'return' ? buf.toString('hex') : buf.toString('utf8');
+    return memo.type === 'hash' || memo.type === 'return'
+      ? buf.toString('hex')
+      : buf.toString('utf8');
   }
   return String(memo.value);
 }
@@ -322,7 +326,12 @@ export async function verifyChallenge(
     homeDomainList.forEach((d) => assertBareDomain('homeDomains', d));
     webAuthDomains.forEach((d) => assertBareDomain('webAuthDomain', d));
   } catch (error) {
-    return { valid: false, address: '', error: (error as Error).message, errorCode: 'INVALID_OPTIONS' };
+    return {
+      valid: false,
+      address: '',
+      error: (error as Error).message,
+      errorCode: 'INVALID_OPTIONS',
+    };
   }
 
   // The underlying SDK only matches against a single webAuthDomain per call,
@@ -364,36 +373,44 @@ export async function verifyChallenge(
             valid: false,
             address: '',
             error: `sep10-auth: accountLoader failed: ${loadError instanceof Error ? loadError.message : String(loadError)}`,
-            errorCode: 'UNKNOWN',
+            errorCode: 'ACCOUNT_LOAD_FAILED',
           };
         }
 
         if (account) {
           // Account exists on ledger: verify against the on-ledger signer set
           // and the medium threshold.
-          withClockSkewTolerance(signedTransactionXDR, networkPassphrase, clockSkewToleranceSec, () =>
-            WebAuth.verifyChallengeTxThreshold(
-              signedTransactionXDR,
-              options.serverAccountId,
-              networkPassphrase,
-              account!.thresholds.med_threshold,
-              account!.signers,
-              options.homeDomains,
-              webAuthDomain,
-            ),
+          withClockSkewTolerance(
+            signedTransactionXDR,
+            networkPassphrase,
+            clockSkewToleranceSec,
+            () =>
+              WebAuth.verifyChallengeTxThreshold(
+                signedTransactionXDR,
+                options.serverAccountId,
+                networkPassphrase,
+                account!.thresholds.med_threshold,
+                account!.signers,
+                options.homeDomains,
+                webAuthDomain,
+              ),
           );
         } else {
           // Account doesn't exist on the ledger: fall back to the master-key
           // check (the client's G... address must have signed the challenge).
-          withClockSkewTolerance(signedTransactionXDR, networkPassphrase, clockSkewToleranceSec, () =>
-            WebAuth.verifyChallengeTxSigners(
-              signedTransactionXDR,
-              options.serverAccountId,
-              networkPassphrase,
-              [baseAccount],
-              options.homeDomains,
-              webAuthDomain,
-            ),
+          withClockSkewTolerance(
+            signedTransactionXDR,
+            networkPassphrase,
+            clockSkewToleranceSec,
+            () =>
+              WebAuth.verifyChallengeTxSigners(
+                signedTransactionXDR,
+                options.serverAccountId,
+                networkPassphrase,
+                [baseAccount],
+                options.homeDomains,
+                webAuthDomain,
+              ),
           );
         }
       } else {

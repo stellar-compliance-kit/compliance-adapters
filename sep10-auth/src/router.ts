@@ -163,7 +163,10 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
   // Cache the configured resolver so repeated challenges for the same wallet
   // do not refetch its stellar.toml on every GET /auth (#993).
   const resolveClientSigningKey = options.resolveClientSigningKey
-    ? createCachedClientSigningKeyResolver(options.resolveClientSigningKey, options.clientDomainCache)
+    ? createCachedClientSigningKeyResolver(
+        options.resolveClientSigningKey,
+        options.clientDomainCache,
+      )
     : undefined;
   const issueToken =
     options.issueToken ??
@@ -192,13 +195,17 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
     try {
       const account = firstString(req.query.account);
       if (!account) {
-        res.status(400).json(makeErrorBody('missing required "account" query parameter', 'missing_account'));
+        res
+          .status(400)
+          .json(makeErrorBody('missing required "account" query parameter', 'missing_account'));
         return;
       }
 
       const homeDomain = firstString(req.query.home_domain) ?? homeDomains[0];
       if (!homeDomains.includes(homeDomain)) {
-        res.status(400).json(makeErrorBody('invalid "home_domain" query parameter', 'invalid_home_domain'));
+        res
+          .status(400)
+          .json(makeErrorBody('invalid "home_domain" query parameter', 'invalid_home_domain'));
         return;
       }
 
@@ -207,7 +214,9 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
       let clientSigningKey: string | undefined;
       if (clientDomain) {
         if (!resolveClientSigningKey) {
-          res.status(400).json(makeErrorBody('"client_domain" is not supported', 'client_domain_unsupported'));
+          res
+            .status(400)
+            .json(makeErrorBody('"client_domain" is not supported', 'client_domain_unsupported'));
           return;
         }
         try {
@@ -218,7 +227,11 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
             clientDomain,
             error,
           });
-          res.status(400).json(makeErrorBody('invalid "client_domain" query parameter', 'invalid_client_domain'));
+          res
+            .status(400)
+            .json(
+              makeErrorBody('invalid "client_domain" query parameter', 'invalid_client_domain'),
+            );
           return;
         }
       }
@@ -259,7 +272,9 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
     try {
       const transaction = firstString(req.body?.transaction);
       if (!transaction) {
-        res.status(400).json(makeErrorBody('missing required "transaction" parameter', 'missing_transaction'));
+        res
+          .status(400)
+          .json(makeErrorBody('missing required "transaction" parameter', 'missing_transaction'));
         return;
       }
       if (transaction.length > maxTransactionLength) {
@@ -276,8 +291,24 @@ export function createSep10Router(options: Sep10RouterOptions): Router {
       });
 
       if (!result.valid) {
+        if (result.errorCode === 'ACCOUNT_LOAD_FAILED') {
+          logger.error('sep10-auth: account loader failed', { reason: result.error });
+          res
+            .status(503)
+            .json(
+              makeErrorBody(
+                'Account verification service temporarily unavailable',
+                'account_load_failed',
+              ),
+            );
+          return;
+        }
         logger.warn('sep10-auth: challenge verification failed', { reason: result.error });
-        res.status(400).json(makeErrorBody(result.error ?? 'invalid challenge transaction', 'invalid_transaction'));
+        res
+          .status(400)
+          .json(
+            makeErrorBody(result.error ?? 'invalid challenge transaction', 'invalid_transaction'),
+          );
         return;
       }
 

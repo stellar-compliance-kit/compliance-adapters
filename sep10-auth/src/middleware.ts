@@ -6,7 +6,7 @@
 import { Request, RequestHandler } from 'express';
 import { StrKey } from '@stellar/stellar-sdk';
 import { type Logger, noopLogger } from '@compliance-adapters/logger';
-import { verifyChallenge, VerifyChallengeOptions } from './verify';
+import { verifyChallenge, VerifyChallengeOptions, type VerifyErrorCode } from './verify';
 import { RevocationStore } from './revocation';
 import { assertBareDomain } from './challenge';
 import { makeErrorBody } from './errors';
@@ -194,6 +194,7 @@ export type AuthenticateRequestResult =
       wwwAuthenticate: string;
       logMessage: string;
       logContext?: Record<string, unknown>;
+      errorCode?: VerifyErrorCode;
     };
 
 /** Builds an RFC 6750 §3 `WWW-Authenticate` header value. */
@@ -278,6 +279,7 @@ export async function verifyRequestHeaders(
     reason: string,
     logMessage: string,
     logContext?: Record<string, unknown>,
+    errorCode?: VerifyErrorCode,
   ): AuthenticateRequestResult => ({
     ok: false,
     error,
@@ -285,6 +287,7 @@ export async function verifyRequestHeaders(
     wwwAuthenticate: buildWwwAuthenticate(realm, error),
     logMessage,
     logContext,
+    ...(errorCode !== undefined ? { errorCode } : {}),
   });
 
   const rawHeader = headers.authorization ?? headers.Authorization;
@@ -311,8 +314,11 @@ export async function verifyRequestHeaders(
     return fail(
       'invalid_token',
       result.error ?? 'invalid token',
-      'sep10-auth: challenge verification failed',
-      { reason: result.error },
+      result.errorCode === 'ACCOUNT_LOAD_FAILED'
+        ? 'sep10-auth: account loader failed'
+        : 'sep10-auth: challenge verification failed',
+      { reason: result.error, errorCode: result.errorCode },
+      result.errorCode,
     );
   }
 
@@ -490,6 +496,23 @@ export function createSep10Middleware(options: Sep10MiddlewareOptions): RequestH
     }
 
     if (!result.ok) {
+      if (result.errorCode === 'ACCOUNT_LOAD_FAILED') {
+        logger.error(result.logMessage, {
+          ...result.logContext,
+          ip: req.ip,
+          path: req.path,
+        });
+        res
+          .status(503)
+          .json(
+            makeErrorBody(
+              'Account verification service temporarily unavailable',
+              'account_load_failed',
+            ),
+          );
+        return;
+      }
+
       // Map the internal reason to a Sep10ErrorCode
       let code: import('./errors').Sep10ErrorCode;
       if (result.reason === 'address revoked' || result.reason === 'token revoked') {

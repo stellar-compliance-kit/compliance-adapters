@@ -13,6 +13,7 @@
  * | `token_too_large`          | 401  | middleware      | Bearer token exceeds the configured `maxTokenLength`       |
  * | `invalid_token`            | 401  | middleware      | Token failed SEP-10 challenge verification                 |
  * | `token_revoked`            | 401  | middleware      | Token or address has been explicitly revoked               |
+ * | `account_load_failed`      | 503  | middleware/router| Upstream account loader failed (e.g. Horizon outage)      |
  * | `rate_limit_exceeded`      | 429  | rate-limiter    | Client has sent too many requests in the current window    |
  * | `missing_account`          | 400  | router GET      | Required `account` query parameter absent                  |
  * | `invalid_account`          | 400  | router GET      | `account` is not a valid Stellar G-address                 |
@@ -51,6 +52,7 @@ export type Sep10ErrorCode =
   | 'token_too_large'
   | 'invalid_token'
   | 'token_revoked'
+  | 'account_load_failed'
   // rate-limiter
   | 'rate_limit_exceeded'
   // router — GET /auth

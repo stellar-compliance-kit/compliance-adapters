@@ -111,6 +111,23 @@ export const sep10Plugin: FastifyPluginAsync<Sep10FastifyOptions> = fp(
       }
 
       if (!result.ok) {
+        if (result.errorCode === 'ACCOUNT_LOAD_FAILED') {
+          logger.error(result.logMessage, {
+            ...result.logContext,
+            ip: request.ip,
+            path: request.url,
+          });
+          reply
+            .code(503)
+            .send(
+              makeErrorBody(
+                'Account verification service temporarily unavailable',
+                'account_load_failed',
+              ),
+            );
+          return;
+        }
+
         logger.warn(result.logMessage, {
           ...result.logContext,
           ip: request.ip,
