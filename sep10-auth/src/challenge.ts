@@ -50,7 +50,9 @@ export class InvalidClientAddressError extends Error {
  */
 export class InvalidMemoError extends Error {
   constructor(memo: string) {
-    super(`Invalid memo: "${memo}" must be a numeric string representing a 64-bit unsigned integer`);
+    super(
+      `Invalid memo: "${memo}" must be a numeric string representing a 64-bit unsigned integer`,
+    );
     this.name = 'InvalidMemoError';
   }
 }
@@ -192,22 +194,43 @@ const MAX_UINT64 = 2n ** 64n - 1n;
 /** Upper bound (seconds) enforced on the challenge validity window. */
 export const MAX_TIMEOUT_SECONDS = 3600;
 
+// RFC 1123 hostname (dot-separated labels of 1..63 alphanumeric/hyphen chars,
+// not starting or ending with a hyphen) with an optional numeric port (1..65535).
+const BARE_DOMAIN_RE =
+  /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(\d{1,5}))?$/;
+
 /**
- * Throws {@link InvalidDomainError} when `value` is not a bare domain, i.e. it
- * contains a URL scheme (`://`), a `/`, or whitespace, as SEP-10 requires for
- * `home_domain` and `web_auth_domain`.
+ * Throws {@link InvalidDomainError} when `value` is not a valid bare domain
+ * (hostname with optional `:port`, no scheme, userinfo, path, query, fragment,
+ * quotes, or whitespace), as SEP-10 requires for `home_domain` and
+ * `web_auth_domain`.
  *
  * @example
  * ```ts
  * import { assertBareDomain } from '@compliance-adapters/sep10-auth';
  *
  * assertBareDomain('homeDomain', 'auth.example.com'); // ok
+ * assertBareDomain('homeDomain', 'localhost:8000'); // ok
  * assertBareDomain('homeDomain', 'https://auth.example.com'); // throws InvalidDomainError
  * ```
  */
 export function assertBareDomain(name: string, value: string): void {
-  if (/:\/\/|\/|\s/.test(value)) {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new InvalidDomainError(name, String(value));
+  }
+  const match = BARE_DOMAIN_RE.exec(value);
+  if (!match) {
     throw new InvalidDomainError(name, value);
+  }
+  const [, host, portStr] = match;
+  if (host.length > 253) {
+    throw new InvalidDomainError(name, value);
+  }
+  if (portStr !== undefined) {
+    const port = Number.parseInt(portStr, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || String(port) !== portStr) {
+      throw new InvalidDomainError(name, value);
+    }
   }
 }
 
@@ -361,7 +384,11 @@ export function generateChallenge(
 
   const networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
   const timeoutSeconds = options.timeoutSec ?? options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > MAX_TIMEOUT_SECONDS) {
+  if (
+    !Number.isFinite(timeoutSeconds) ||
+    timeoutSeconds <= 0 ||
+    timeoutSeconds > MAX_TIMEOUT_SECONDS
+  ) {
     throw new InvalidTimeoutError(timeoutSeconds);
   }
 

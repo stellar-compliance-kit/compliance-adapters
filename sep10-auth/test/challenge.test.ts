@@ -1,5 +1,6 @@
 import { Account, Keypair, MuxedAccount, Networks, Transaction } from '@stellar/stellar-sdk';
 import {
+  assertBareDomain,
   generateChallenge,
   InvalidClientAddressError,
   InvalidDomainError,
@@ -238,5 +239,52 @@ describe('resolveHomeDomain', () => {
     expect(resolveHomeDomain(undefined, 'example.com')).toBe('example.com');
     expect(resolveHomeDomain('example.com', 'example.com')).toBe('example.com');
     expect(() => resolveHomeDomain('other.com', 'example.com')).toThrow(UnknownHomeDomainError);
+  });
+});
+
+describe('assertBareDomain strict validation (Issue #1197)', () => {
+  it.each([
+    'example.com',
+    'auth.example.com',
+    'sub-1.example-2.co.uk',
+    'localhost',
+    'localhost:3000',
+    'localhost:8000',
+    '127.0.0.1:8080',
+    'a.b',
+    'EXAMPLE.COM',
+    'example.com:65535',
+  ])('accepts valid bare domain %p', (domain) => {
+    expect(() => assertBareDomain('homeDomain', domain)).not.toThrow();
+  });
+
+  it.each([
+    '',
+    ' ',
+    'https://example.com',
+    'http://localhost:8000',
+    'example.com/',
+    'example.com/auth',
+    'exa mple.com',
+    'user@host',
+    'user:pass@example.com',
+    'a.com?x=1',
+    'a.com#frag',
+    'a"b',
+    "a'b",
+    '-leading.com',
+    'trailing-.com',
+    '.example.com',
+    'example.com.',
+    'example..com',
+    'localhost:0',
+    'localhost:65536',
+    'localhost:08000',
+    'localhost:',
+    ':8000',
+    'a'.repeat(64) + '.com',
+    `${'a'.repeat(50)}.${'b'.repeat(50)}.${'c'.repeat(50)}.${'d'.repeat(50)}.${'e'.repeat(55)}`,
+  ])('rejects invalid domain %p with InvalidDomainError', (bad) => {
+    expect(() => assertBareDomain('homeDomain', bad)).toThrow(InvalidDomainError);
   });
 });
