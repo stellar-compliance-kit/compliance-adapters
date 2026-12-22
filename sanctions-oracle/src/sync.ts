@@ -320,6 +320,12 @@ export interface SyncOptions {
    * A failing estimator never fails the dry-run; the error is reported instead.
    */
   feeEstimator?: (sampleAddress: string) => Promise<bigint | number | string>;
+  /**
+   * Stop writing after this many consecutive denylist write failures, so a
+   * misconfigured writer does not fail every address. Addresses left unwritten
+   * are reported in {@link SyncResult.failed}. Defaults to 5.
+   */
+  maxConsecutiveWriteFailures?: number;
   /** Optional notification sink for sync results; addresses are redacted before delivery. */
   notifier?: SyncNotifier;
 }
@@ -514,7 +520,7 @@ async function executeConcurrent<T>(
   concurrency?: number,
   shouldStop: () => boolean = () => false,
 ): Promise<void> {
-  if (!concurrency || concurrency >= items.length) {
+  if (!concurrency || concurrency <= 1) {
     for (const item of items) {
       if (shouldStop()) return;
       await fn(item);
@@ -534,9 +540,9 @@ async function executeConcurrent<T>(
       active.push(promise);
     }
 
-    if (active.length > 0) {
-      await Promise.race(active);
-    }
+    // Nothing is running and shouldStop() blocked new work: leave the rest queued.
+    if (active.length === 0) return;
+    await Promise.race(active);
   }
 }
 
@@ -564,6 +570,7 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
     denylistAddedAt,
     minScoreToBlock,
     feeEstimator,
+    maxConsecutiveWriteFailures = 5,
   } = options;
   // Plan mode is strictly read-only: it computes the same diff a live sync
   // would apply, but never submits writes.
@@ -873,8 +880,15 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
       }
     }
   } else {
-    for (const { address, source } of flaggedWithSource) {
-      if (currentDenylistSet.has(address)) {
+    let consecutiveWriteFailures = 0;
+    let lastWriteError: unknown;
+    for (const { address, source } of pendingAdds) {
+      if (consecutiveWriteFailures >= maxConsecutiveWriteFailures) {
+        failed.push(address);
+        failedWithReasons.push({
+          address,
+          error: `Not attempted: stopped after ${consecutiveWriteFailures} consecutive denylist write failures`,
+        });
         continue;
       }
       const start = Date.now();
@@ -901,6 +915,7 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
         span.setAttribute('denylist_write.tx_hash', result.hash);
         span.end('ok');
         written.push(address);
+        consecutiveWriteFailures = 0;
         await checkpoint?.markComplete(address);
         safeLogger.info('sanctions-oracle: address written to denylist', {
           address,
@@ -911,10 +926,9 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
         metrics.counter.inc('denylist_write', 'failure');
         metrics.histogram.observe('denylist_write', durationMs);
         span.end('error', err instanceof Error ? err : new Error(String(err)));
-        // If nothing has been written yet the writer is likely misconfigured
-        // (bad key, wrong contract) — abort instead of failing every address.
-        if (written.length === 0) throw err;
-        // Otherwise record the failure and keep going. The address is not
+        consecutiveWriteFailures += 1;
+        lastWriteError = err;
+        // Record the failure and keep going. The address is not
         // checkpointed, so a resumed run retries exactly the failed writes
         // (issue #598); it must never be dropped silently.
         failed.push(address);
@@ -925,6 +939,9 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
         safeLogger.error('sanctions-oracle: denylist write failed', { address });
       }
     }
+    // Every attempted write failed: the writer is likely misconfigured (bad
+    // key, wrong contract), so fail the run instead of returning a result.
+    if (written.length === 0 && consecutiveWriteFailures > 0) throw lastWriteError;
   }
 
   const removed: string[] = [];
@@ -1825,6 +1842,16 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     ...(notifier ? { notifier } : {}),
     ...(cache ? { cache } : {}),
   });
+  // The run is complete, so the next one must screen every address again.
+  if (
+    checkpoint &&
+    result.failed.length === 0 &&
+    !result.failedRemovals?.length &&
+    !result.deadlineExceeded &&
+    !result.approvalRequired
+  ) {
+    await checkpoint.reset();
+  }
   // CLI-only: machine-readable result to stdout (see dry-run branch above).
   // eslint-disable-next-line no-console
   console.log(JSON.stringify(result, null, 2));

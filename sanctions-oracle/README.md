@@ -192,7 +192,8 @@ the fees to re-write the first 500.
 array. Writes are atomic (written to `<path>.tmp`, then renamed), and a
 corrupt or truncated file is moved aside to `<path>.corrupt-<timestamp>` with a
 warning instead of crashing the sync. From the CLI, pass `--checkpoint <path>`
-to enable it for a live sync (resume is automatic).
+to enable it for a live sync (resume is automatic). The CLI resets the file after
+a run with no failed or unprocessed addresses, so the next run screens everything again.
 
 ### Durable audit log (JSONL)
 

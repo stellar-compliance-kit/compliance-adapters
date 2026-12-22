@@ -101,4 +101,54 @@ describe('large sync approval threshold', () => {
       process.exitCode = originalExitCode;
     }
   });
+
+  it('issue #1267: re-screens every address after a completed checkpointed run', async () => {
+    const addresses = [Keypair.random().publicKey(), Keypair.random().publicKey()];
+    const csvPath = tempFile(
+      'list.csv',
+      `address,source\n${Keypair.random().publicKey()},ofac-sdn\n`,
+    );
+    const checkpointPath = path.join(path.dirname(csvPath), 'checkpoint.json');
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const originalExitCode = process.exitCode;
+    const run = async () => {
+      await runCli([
+        '--addresses',
+        tempFile('addresses.json', JSON.stringify(addresses)),
+        '--csv',
+        csvPath,
+        '--contract-id',
+        StrKey.encodeContract(Buffer.alloc(32, 1)),
+        '--rpc-url',
+        'http://localhost:8000',
+        '--network-passphrase',
+        'Test SDF Network ; September 2015',
+        '--secret-key',
+        Keypair.random().secret(),
+        '--checkpoint',
+        checkpointPath,
+        // Keeps the second run from submitting writes to the network.
+        '--approval-threshold',
+        '1',
+      ]);
+      return JSON.parse(logSpy.mock.calls[logSpy.mock.calls.length - 1][0] as string);
+    };
+    try {
+      expect((await run()).flagged).toEqual([]);
+      expect(JSON.parse(fs.readFileSync(checkpointPath, 'utf8'))).toEqual([]);
+
+      fs.writeFileSync(
+        csvPath,
+        `address,source\n${addresses.map((address) => `${address},ofac-sdn`).join('\n')}\n`,
+      );
+      const second = await run();
+      expect(second.skipped).toEqual([]);
+      expect(second.flagged).toEqual(addresses);
+    } finally {
+      logSpy.mockRestore();
+      errorSpy.mockRestore();
+      process.exitCode = originalExitCode;
+    }
+  });
 });
