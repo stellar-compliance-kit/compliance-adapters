@@ -147,11 +147,7 @@ export {
  * await forwarder.forward(event);
  * ```
  */
-export {
-  SqsForwarder,
-  type SqsForwarderOptions,
-  type SqsClient,
-} from './sqsForwarder';
+export { SqsForwarder, type SqsForwarderOptions, type SqsClient } from './sqsForwarder';
 export {
   MetricsRegistry,
   NoopMetricsRegistry,
@@ -212,8 +208,17 @@ export {
  * });
  * ```
  */
+export { FileCursorStore, type CursorStore, type FileCursorStoreOptions } from './cursorStore';
+
 export {
-  FileCursorStore,
-  type CursorStore,
-  type FileCursorStoreOptions,
-} from './cursorStore';
+  resolveLeaderElection,
+  type ListenerConfig,
+  type LeaderElectionConfig,
+  type ResolvedLeaderElectionConfig,
+} from './config';
+
+export {
+  HorizonEventSource,
+  type HorizonEventSourceOptions,
+  type HorizonRecord,
+} from './horizonEventSource';

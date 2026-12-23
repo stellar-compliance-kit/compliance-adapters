@@ -1111,6 +1111,11 @@ export interface RpcDenylistWriterOptions {
    * the write it accompanies. Defaults to a no-op logger.
    */
   logger?: Logger;
+  /**
+   * How long to wait between getTransaction confirmation polls, in milliseconds.
+   * Defaults to 2000 (2s). Set to a low value in tests to avoid slow test runs.
+   */
+  confirmationPollIntervalMs?: number;
 }
 
 // Kept behind the DenylistWriter interface (rather than called directly
@@ -1138,6 +1143,7 @@ export function createRpcDenylistWriter(options: RpcDenylistWriterOptions): Deny
     maxRetries = 3,
     backoffOptions,
     logger = noopLogger,
+    confirmationPollIntervalMs = 2_000,
   } = options;
   const authority = signerOption ?? sourceKeypair;
   if (!authority) {
@@ -1185,11 +1191,31 @@ export function createRpcDenylistWriter(options: RpcDenylistWriterOptions): Deny
       await signTransaction(envelope, feeSigner);
     }
 
-    let lastError;
+    // Statuses that mean "try again": the node received the transaction but
+    // has not yet included it, or saw it already (a re-submission from a
+    // prior retry). Any other status is a terminal failure.
+    const ACCEPTABLE_SEND_STATUSES = new Set(['PENDING', 'DUPLICATE']);
+    // Poll for confirmation up to this many times with confirmationPollIntervalMs between attempts.
+    const CONFIRMATION_POLL_ATTEMPTS = 20;
+
+    let lastError: unknown;
+    let hash: string | undefined;
+
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
         const sendResult = await server.sendTransaction(envelope);
-        return { hash: sendResult.hash };
+
+        if (!ACCEPTABLE_SEND_STATUSES.has(sendResult.status)) {
+          // Terminal failure at submission time (e.g. malformed tx, wrong fees).
+          const detail =
+            typeof (sendResult as { errorResult?: unknown }).errorResult !== 'undefined'
+              ? ` (errorResult: ${JSON.stringify((sendResult as { errorResult?: unknown }).errorResult)})`
+              : '';
+          throw new Error(`Transaction rejected by RPC with status ${sendResult.status}${detail}`);
+        }
+
+        hash = sendResult.hash;
+        break;
       } catch (error) {
         lastError = error;
         if (attempt < maxRetries - 1) {
@@ -1199,8 +1225,36 @@ export function createRpcDenylistWriter(options: RpcDenylistWriterOptions): Deny
       }
     }
 
-    const err = lastError instanceof Error ? lastError.message : String(lastError);
-    throw new Error(`Failed to send transaction after ${maxRetries} attempts: ${err}`);
+    if (!hash) {
+      const err = lastError instanceof Error ? lastError.message : String(lastError);
+      throw new Error(`Failed to send transaction after ${maxRetries} attempts: ${err}`);
+    }
+
+    // Poll getTransaction until the transaction is confirmed, fails, or we
+    // exceed the timeout. This prevents the caller from treating a PENDING
+    // submission as a successful write.
+    for (let poll = 0; poll < CONFIRMATION_POLL_ATTEMPTS; poll++) {
+      const txStatus = await server.getTransaction(hash);
+      const status = (txStatus as { status: string }).status;
+
+      if (status === 'SUCCESS') {
+        return { hash };
+      }
+
+      if (status === 'FAILED') {
+        const resultXdr = (txStatus as { resultXdr?: string }).resultXdr ?? '';
+        throw new Error(`Transaction ${hash} failed on-chain (resultXdr: ${resultXdr})`);
+      }
+
+      // NOT_FOUND or still pending: wait and retry.
+      if (poll < CONFIRMATION_POLL_ATTEMPTS - 1) {
+        await new Promise((resolve) => setTimeout(resolve, confirmationPollIntervalMs));
+      }
+    }
+
+    throw new Error(
+      `Transaction ${hash} was not confirmed after ${CONFIRMATION_POLL_ATTEMPTS} polls`,
+    );
   }
 
   // Shared by the add and remove audited paths so audit-failure handling

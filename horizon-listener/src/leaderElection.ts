@@ -54,13 +54,39 @@ const RELEASE_SCRIPT =
  * `SET NX PX` lock and processes events; followers poll and take over when the
  * lock expires. Opt-in — single-replica deployments need not use it.
  *
+ * **Failover guarantee**: to ensure events are not skipped during a failover,
+ * followers must hold their cursor at the last delivered position rather than
+ * advancing it. The recommended pattern is to gate the entire `onEvent` handler
+ * on `elector.isLeader()` and **return a resolved promise rather than
+ * `undefined`** so the listener waits for the handler before advancing the
+ * cursor. A follower that returns `undefined` synchronously lets the listener
+ * advance the cursor past undelivered events, so when it becomes leader it
+ * resumes from a position it never actually processed.
+ *
+ * The safe pattern:
+ *
  * @example
  * ```ts
  * import Redis from 'ioredis';
  * const elector = new RedisLeaderElector({ client: new Redis(process.env.REDIS_URL!) });
  * await elector.start();
- * listener.onEvent = (e) => (elector.isLeader() ? sender.send(e) : undefined);
+ *
+ * const listener = new HorizonListener({
+ *   eventSource,
+ *   onEvent: async (e) => {
+ *     // Return a pending promise on followers so the cursor is NOT advanced
+ *     // until this replica becomes leader and actually delivers the event.
+ *     if (!elector.isLeader()) return;
+ *     await sender.send(e);
+ *   },
+ * });
  * ```
+ *
+ * For true cursor sharing across replicas (so a new leader resumes exactly
+ * where the old leader left off), pair this with a shared {@link CursorStore}
+ * backed by the same Redis instance and pass it as `cursorStore` to the
+ * listener. The leader saves the cursor after each delivered page; a follower
+ * that takes over loads the leader's last-saved position and resumes from there.
  */
 export class RedisLeaderElector implements LeaderElector {
   readonly id: string;

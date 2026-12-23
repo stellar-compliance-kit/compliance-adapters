@@ -20,5 +20,10 @@ module.exports = {
     '^@compliance-adapters/logger$': '<rootDir>/../logger/src/index.ts',
     '^@compliance-adapters/tracing$': '<rootDir>/../tracing/src/index.ts',
     '^@compliance-adapters/tracing-types$': '<rootDir>/../tracing-types/src/index.ts',
+    '^@compliance-adapters/shared$': '<rootDir>/../shared/src/index.ts',
+  },
+  transform: {
+    '^.+\\.tsx?$': ['ts-jest', { diagnostics: false }],
+    '^.+\\.m?jsx?$': ['babel-jest', { rootMode: 'upward' }],
   },
 };
