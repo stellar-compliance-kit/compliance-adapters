@@ -113,9 +113,49 @@ export class EuSanctionsProvider implements SanctionsProvider {
   }
 
   /** Fetch helper for callers that want to load the published feed themselves. */
-  static async fromUrl(url: string, fetchImpl: typeof fetch = fetch): Promise<EuSanctionsProvider> {
-    const response = await fetchImpl(url);
+  static async fromUrl(
+    url: string,
+    fetchImplOrOptions:
+      | typeof fetch
+      | { fetchImpl?: typeof fetch; timeoutMs?: number; allowEmpty?: boolean } = fetch,
+  ): Promise<EuSanctionsProvider> {
+    const opts =
+      typeof fetchImplOrOptions === 'function'
+        ? { fetchImpl: fetchImplOrOptions }
+        : fetchImplOrOptions;
+    const fetchImpl = opts.fetchImpl ?? fetch;
+    const timeoutMs = opts.timeoutMs ?? 30_000;
+    const allowEmpty = opts.allowEmpty ?? false;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(url, { signal: controller.signal });
+    } catch (error) {
+      const isTimeout =
+        error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+      throw new Error(
+        isTimeout
+          ? `Fetching EU sanctions XML timed out after ${timeoutMs} ms`
+          : `Failed to fetch EU sanctions XML: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
     if (!response.ok) throw new Error(`Failed to fetch EU sanctions XML: ${response.status}`);
-    return new EuSanctionsProvider({ xml: await response.text(), source: EU_SANCTIONS_SOURCE });
+    const xml = await response.text();
+    if (
+      /<!doctype\s+html|<html\b/i.test(xml) ||
+      !/<(?:[a-z0-9_-]+:)?(?:export|sanctions|financialSanctions|sanctionsList|whole)\b/i.test(xml)
+    ) {
+      throw new Error('EU sanctions response is missing an expected XML root element');
+    }
+    const provider = new EuSanctionsProvider({ xml, source: EU_SANCTIONS_SOURCE });
+    if (!allowEmpty && provider.entries.length === 0) {
+      throw new Error('EU sanctions XML contained zero entries (pass allowEmpty: true to permit)');
+    }
+    return provider;
   }
 }

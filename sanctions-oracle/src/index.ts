@@ -63,6 +63,9 @@ export {
  * import {
  *   syncSanctionsToDenylist,
  *   createRpcDenylistWriter,
+  createRpcDenylistReader,
+  type DenylistReader,
+  type RpcDenylistReaderOptions,
  *   runCli,
  *   ProviderResultCache,
  *   toSafeLogString,

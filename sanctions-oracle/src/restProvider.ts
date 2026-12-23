@@ -44,6 +44,28 @@ interface SanctionsApiResponse {
   lists: string[];
 }
 
+function validateWatchlistResponse(raw: unknown): SanctionsApiResponse {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('Watchlist API returned invalid response body: expected a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.is_flagged !== 'boolean') {
+    throw new Error(
+      `Watchlist API returned invalid response body: expected boolean "is_flagged", got ${typeof obj.is_flagged}`,
+    );
+  }
+  if (!Array.isArray(obj.lists) || !obj.lists.every((item) => typeof item === 'string')) {
+    throw new Error(
+      'Watchlist API returned invalid response body: expected "lists" to be an array of strings',
+    );
+  }
+  return {
+    is_flagged: obj.is_flagged,
+    lists: obj.lists,
+    risk_level: typeof obj.risk_level === 'string' ? obj.risk_level : undefined,
+  };
+}
+
 export interface RestSanctionsProviderOptions {
   /** Base URL of the watchlist REST API, e.g. https://api.watchlist-provider.com */
   apiBaseUrl: string;
@@ -206,8 +228,8 @@ export class RestSanctionsProvider implements SanctionsProvider {
 
     // 304 Not Modified — reuse the cached body without re-downloading it.
     if (response.status === 304 && cached) {
+      const cachedData = validateWatchlistResponse(cached.body);
       span.end('ok');
-      const cachedData = cached.body as SanctionsApiResponse;
       return {
         flagged: cachedData.is_flagged,
         source: cachedData.lists.join(',') || 'external-watchlist-api',
@@ -219,10 +241,17 @@ export class RestSanctionsProvider implements SanctionsProvider {
       throw new Error(`Watchlist API returned HTTP ${response.status} for address [redacted]`);
     }
 
-    const data = (await response.json()) as SanctionsApiResponse;
+    const rawData: unknown = await response.json();
+    let data: SanctionsApiResponse;
+    try {
+      data = validateWatchlistResponse(rawData);
+    } catch (error) {
+      span.end('error', error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
     span.end('ok');
 
-    // Persist the fresh body together with its validators for the next run.
+    // Persist the validated body together with its validators for the next run.
     if (this.cache) {
       await this.cache.set(cacheKey, {
         body: data,
