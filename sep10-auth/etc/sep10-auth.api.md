@@ -5,6 +5,7 @@
 ```ts
 
 import { Keypair } from '@stellar/stellar-sdk';
+import { xdr } from '@stellar/stellar-sdk';
 import { Logger } from '@compliance-adapters/logger';
 import { Request as Request_2 } from 'express';
 import { RequestHandler } from 'express';
@@ -38,6 +39,9 @@ export function createSep10Router(options: Sep10RouterOptions): Router;
 // @public
 export function generateChallenge(clientAddress: string, serverKeypair: Keypair, options?: GenerateChallengeOptions): GeneratedChallenge;
 
+// @public
+export function generateContractChallenge(clientContractId: string, serverKeypair: Keypair, options: GenerateContractChallengeOptions): Promise<GeneratedContractChallenge>;
+
 // @public (undocumented)
 export interface GenerateChallengeOptions {
     clientDomain?: string;
@@ -57,11 +61,33 @@ export interface GenerateChallengeOptions {
     webAuthDomain?: string;
 }
 
+// @public (undocumented)
+export interface GenerateContractChallengeOptions {
+    // (undocumented)
+    homeDomain?: string;
+    // (undocumented)
+    networkPassphrase?: string;
+    validUntilLedger: number;
+    webAuthContractId: string;
+    // (undocumented)
+    webAuthDomain?: string;
+}
+
 // @public
 export interface GeneratedChallenge {
     expiresAt: Date;
     networkPassphrase: string;
     transactionXDR: string;
+}
+
+// @public
+export interface GeneratedContractChallenge {
+    authorizationEntries: string[];
+    // (undocumented)
+    networkPassphrase: string;
+    nonce: string;
+    // (undocumented)
+    validUntilLedger: number;
 }
 
 // @public (undocumented)
@@ -267,6 +293,41 @@ export interface VerifyResult {
     muxedId?: string;
     valid: boolean;
 }
+
+// @public
+export function verifyContractChallenge(authorizationEntries: string[], options: VerifyContractChallengeOptions): Promise<VerifyContractChallengeResult>;
+
+// @public (undocumented)
+export interface VerifyContractChallengeOptions {
+    currentLedger?: number;
+    // (undocumented)
+    homeDomains: string | string[];
+    // (undocumented)
+    networkPassphrase?: string;
+    // (undocumented)
+    serverAccountId: string;
+    verifyClientAuthorization: (clientEntry: xdr.SorobanAuthorizationEntry, allEntries: xdr.SorobanAuthorizationEntry[]) => boolean | Promise<boolean>;
+    // (undocumented)
+    webAuthContractId: string;
+    // (undocumented)
+    webAuthDomain: string | string[];
+}
+
+// @public
+export interface VerifyContractChallengeResult {
+    address: string;
+    // (undocumented)
+    error?: string;
+    // (undocumented)
+    errorCode?: VerifyErrorCode;
+    homeDomain?: string;
+    nonce?: string;
+    // (undocumented)
+    valid: boolean;
+}
+
+// @public
+export const WEB_AUTH_FUNCTION_NAME = "web_auth_verify";
 
 // (No @packageDocumentation comment for this package)
 

@@ -1,7 +1,8 @@
 # SEP-45 design note (prototype)
 
-Status: prototype, in `sep10-auth/src/sep45.ts`. It is not exported from the
-package index, so the SEP-10 API is unaffected.
+Status: prototype, in `sep10-auth/src/sep45.ts`. Exported from the
+`sep10-auth` package index as an `@experimental` API; the SEP-10 API is
+unchanged.
 
 ## Why
 

@@ -148,3 +148,31 @@ export * from './errors';
 export * from './clientDomainCache';
 export type { Logger } from '@compliance-adapters/logger';
 export { createIntrospectionRouter, type IntrospectionRouterOptions } from './server';
+
+/**
+ * SEP-45 (contract account) challenge API.
+ *
+ * @experimental The SEP-45 surface may change as the SEP is finalized.
+ *
+ * @example
+ * ```ts
+ * import { generateContractChallenge, verifyContractChallenge } from 'sep10-auth';
+ *
+ * const challenge = await generateContractChallenge(clientContractId, serverKeypair, {
+ *   webAuthContractId,
+ *   validUntilLedger: currentLedger + 100,
+ *   homeDomain: 'anchor.example.com',
+ * });
+ * ```
+ */
+export {
+  generateContractChallenge,
+  verifyContractChallenge,
+  WEB_AUTH_FUNCTION_NAME,
+} from './sep45';
+export type {
+  GenerateContractChallengeOptions,
+  GeneratedContractChallenge,
+  VerifyContractChallengeOptions,
+  VerifyContractChallengeResult,
+} from './sep45';
