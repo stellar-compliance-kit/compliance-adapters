@@ -19,16 +19,26 @@ export interface SignedReport<T = unknown> {
   report: T;
 }
 
-/** Deterministically sort object keys so the same report always has one byte representation. */
+/**
+ * Deterministically serialise a report to canonical JSON: object keys are
+ * sorted, `undefined` properties are omitted and `undefined` array items are
+ * written as `null`, matching `JSON.stringify` semantics. A report signed in
+ * memory therefore keeps the same canonical bytes after being serialised,
+ * saved and parsed back, so signature verification survives the round trip.
+ */
 export function canonicalJson(value: unknown): string {
+  if (value === undefined) {
+    return 'null';
+  }
   if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
+    return JSON.stringify(value) ?? 'null';
   }
   if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(',')}]`;
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`;
   }
   const object = value as Record<string, unknown>;
   return `{${Object.keys(object)
+    .filter((key) => object[key] !== undefined)
     .sort()
     .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
     .join(',')}}`;

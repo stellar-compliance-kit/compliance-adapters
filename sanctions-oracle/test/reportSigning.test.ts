@@ -29,3 +29,33 @@ describe('sync report signing', () => {
     expect(verifyReportSignature({ ...signed, signature: 'not-base64!!' })).toBe(false);
   });
 });
+
+describe('canonical JSON with undefined fields', () => {
+  it('omits undefined properties and nulls undefined array items like JSON.stringify', () => {
+    expect(canonicalJson({ a: undefined, b: 1 })).toBe('{"b":1}');
+    expect(canonicalJson({ b: 1, a: undefined, c: [1, undefined, 2] })).toBe(
+      '{"b":1,"c":[1,null,2]}',
+    );
+    expect(JSON.parse(canonicalJson({ a: undefined, b: 1, c: [undefined] }))).toEqual({
+      b: 1,
+      c: [null],
+    });
+  });
+
+  it('verifies a signature across a sign, serialise, parse round trip', () => {
+    const report = {
+      checked: 3,
+      written: ['GABC', undefined, 'GDEF'],
+      failed: [],
+      optional: undefined,
+      nested: { z: undefined, a: 1 },
+    };
+    const signed = signReport(report, key);
+    // Persist the signed report exactly as a sink would, then read it back.
+    const persisted = JSON.stringify(signed);
+    const reloaded = JSON.parse(persisted) as typeof signed;
+
+    expect(verifyReportSignature(reloaded, key.publicKey())).toBe(true);
+    expect(verifyReportSignature(reloaded)).toBe(true);
+  });
+});
