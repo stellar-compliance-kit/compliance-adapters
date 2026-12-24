@@ -1,5 +1,5 @@
 import fc from 'fast-check';
-import { computeBackoffDelayMs, withRetry } from '../src/index';
+import { computeBackoffDelayMs, retryWithBackoff, withRetry } from '../src/index';
 
 describe('computeBackoffDelayMs', () => {
   it('grows exponentially with the attempt number when jitter is disabled', () => {
@@ -230,6 +230,60 @@ describe('computeBackoffDelayMs', () => {
       expect(computeBackoffDelayMs(2, opts)).toBe(1875);
       expect(computeBackoffDelayMs(2, opts)).toBe(1875);
     });
+  });
+});
+
+describe('retryWithBackoff operation time budget', () => {
+  it('counts time spent inside a slow failing operation towards maxElapsedMs', async () => {
+    const error = new Error('slow timeout');
+    let ticks = 0;
+    // Each read of the injectable monotonic clock advances it by 250ms, so
+    // the (instantly failing) operation looks like it took real time.
+    const now = jest.fn(() => {
+      ticks += 250;
+      return ticks;
+    });
+    const fn = jest.fn(async () => {
+      throw error;
+    });
+    const sleepFn = jest.fn().mockResolvedValue(undefined);
+
+    // Clock reads: start=250, after first failure=500 -> elapsed=250ms.
+    // First delay (jitter disabled) is 500ms; 250 + 500 = 750 > 600 budget,
+    // so retrying stops after the single attempt despite maxAttempts: 6.
+    await expect(
+      retryWithBackoff(fn, {
+        maxAttempts: 6,
+        jitter: false,
+        maxElapsedMs: 600,
+        now,
+        sleepFn,
+      }),
+    ).rejects.toBe(error);
+
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(sleepFn).not.toHaveBeenCalled();
+  });
+
+  it('keeps accumulating backoff delays into the elapsed budget', async () => {
+    const error = new Error('boom');
+    // A frozen clock isolates the delay-accumulation half of the budget.
+    const now = jest.fn(() => 1000);
+    const fn = jest.fn().mockRejectedValue(error);
+
+    await expect(
+      retryWithBackoff(fn, {
+        maxAttempts: 5,
+        jitter: false,
+        maxElapsedMs: 1200,
+        now,
+        sleepFn: async () => {},
+      }),
+    ).rejects.toBe(error);
+
+    // Delays: 500ms fits (elapsed 0 + 500 <= 1200), next delay 1000 would
+    // push accumulated delay to 1500 > 1200, so exactly one retry happens.
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 });
 

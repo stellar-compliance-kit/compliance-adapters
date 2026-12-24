@@ -312,6 +312,7 @@ export interface RetryOptions {
     maxElapsedMs?: number;
     // (undocumented)
     maxMs?: number;
+    now?: () => number;
     onRetry?: (info: {
         attempt: number;
         delayMs: number;

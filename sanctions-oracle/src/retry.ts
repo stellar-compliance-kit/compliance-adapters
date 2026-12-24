@@ -23,6 +23,8 @@ export interface RetryOptions {
   shouldRetry?: (err: unknown) => boolean;
   /** Optional AbortSignal cancelling pending retries. */
   signal?: AbortSignal;
+  /** Optional monotonic clock used to measure the `maxElapsedMs` budget. */
+  now?: () => number;
   /** Optional total elapsed-time budget in milliseconds. */
   maxElapsedMs?: number;
   /** Invoked before each retry sleep with attempt, error and delay. */
