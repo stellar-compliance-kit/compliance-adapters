@@ -309,10 +309,18 @@ export interface RetryOptions {
     // (undocumented)
     jitter?: boolean;
     maxAttempts?: number;
+    maxElapsedMs?: number;
     // (undocumented)
     maxMs?: number;
+    onRetry?: (info: {
+        attempt: number;
+        delayMs: number;
+        error: unknown;
+    }) => void;
     // (undocumented)
     randomFn?: () => number;
+    shouldRetry?: (err: unknown) => boolean;
+    signal?: AbortSignal;
     sleepFn?: (ms: number) => Promise<void>;
 }
 
@@ -417,6 +425,12 @@ export { Tracer }
 export { TracingContext }
 
 export { TracingOptions }
+
+// @public
+export function defaultShouldRetry(err: unknown): boolean;
+
+// @public
+export function httpStatusFromError(err: unknown): number | undefined;
 
 // @public
 export function withRetry<T>(fn: () => Promise<T>, options?: RetryOptions): Promise<T>;
