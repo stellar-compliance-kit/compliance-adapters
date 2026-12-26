@@ -11,6 +11,7 @@
  * ──────────────
  * address_check   — each call to `provider.checkAddress()` (sanctions lookup)
  * denylist_write  — each call to `writer.addToDenylist()` (on-chain write)
+ * denylist_remove — each call to `writer.removeFromDenylist()` (on-chain delisting)
  */
 
 import {
@@ -29,9 +30,9 @@ export {
 } from '@compliance-adapters/metrics';
 export type { Counter, Histogram, Outcome };
 
-export type SanctionsPhase = 'address_check' | 'denylist_write';
+export type SanctionsPhase = 'address_check' | 'denylist_write' | 'denylist_remove';
 
-const PHASES: SanctionsPhase[] = ['address_check', 'denylist_write'];
+const PHASES: SanctionsPhase[] = ['address_check', 'denylist_write', 'denylist_remove'];
 
 /** `prefix` defaults to `sanctions_oracle`. */
 export type MetricsRegistryOptions = PhaseMetricsRegistryOptions<SanctionsPhase>;

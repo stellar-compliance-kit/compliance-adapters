@@ -351,8 +351,9 @@ export interface SyncOptions {
   denylistAddedAt?: Record<string, string | number>;
   /**
    * Optional metrics registry.  Pass a `MetricsRegistry` instance to record
-   * per-phase counters and latency histograms for `address_check` and
-   * `denylist_write` operations.  When omitted all instrumentation is a no-op.
+   * per-phase counters and latency histograms for `address_check`,
+   * `denylist_write` and `denylist_remove` operations.  When omitted all
+   * instrumentation is a no-op.
    */
   metrics?: AnyMetricsRegistry;
   /**
@@ -1051,6 +1052,7 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
         });
         continue;
       }
+      const start = Date.now();
       const span = tracer.startSpan('denylist_remove');
       try {
         let result: { hash: string; auditLog?: AuditLogEntry };
@@ -1059,6 +1061,9 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
         } else {
           result = await writer.removeFromDenylist!(address);
         }
+        const durationMs = Date.now() - start;
+        metrics.counter.inc('denylist_remove', 'success');
+        metrics.histogram.observe('denylist_remove', durationMs);
         span.setAttribute('denylist_remove.tx_hash', result.hash);
         span.end('ok');
         removed.push(address);
@@ -1071,6 +1076,9 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
           hash: result.hash,
         });
       } catch (err) {
+        const durationMs = Date.now() - start;
+        metrics.counter.inc('denylist_remove', 'failure');
+        metrics.histogram.observe('denylist_remove', durationMs);
         span.end('error', err instanceof Error ? err : new Error(String(err)));
         failedRemovals.push({
           address,

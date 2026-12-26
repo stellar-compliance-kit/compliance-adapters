@@ -20,6 +20,8 @@ describe('sanctions-oracle MetricsRegistry', () => {
     expect(reg.counter.get('address_check', 'failure')).toBe(0);
     expect(reg.counter.get('denylist_write', 'success')).toBe(0);
     expect(reg.counter.get('denylist_write', 'cancelled')).toBe(0);
+    expect(reg.counter.get('denylist_remove', 'success')).toBe(0);
+    expect(reg.counter.get('denylist_remove', 'failure')).toBe(0);
   });
 
   it('increments counters independently per phase and outcome', () => {
@@ -80,6 +82,9 @@ describe('sanctions-oracle MetricsRegistry', () => {
     // Zero-value counters are still emitted
     expect(output).toContain(
       'sanctions_oracle_requests_total{phase="address_check",outcome="failure"} 0',
+    );
+    expect(output).toContain(
+      'sanctions_oracle_requests_total{phase="denylist_remove",outcome="success"} 0',
     );
   });
 
@@ -226,6 +231,75 @@ describe('syncSanctionsToDenylist metrics integration', () => {
     });
 
     expect(result.written).toEqual([FLAGGED_ADDRESS]);
+  });
+
+  it('records denylist_remove success for reconciled removals', async () => {
+    const provider = new MockSanctionsProvider();
+    const writer: DenylistWriter & { removeFromDenylist: jest.Mock } = {
+      addToDenylist: jest.fn(),
+      removeFromDenylist: jest.fn().mockResolvedValue({ hash: 'removehash' }),
+    };
+    const metrics = new MetricsRegistry();
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [],
+      writer,
+      currentDenylist: [CLEAN_ADDRESS],
+      reconcile: true,
+      metrics,
+    });
+
+    expect(result.removed).toEqual([CLEAN_ADDRESS]);
+    expect(metrics.counter.get('denylist_remove', 'success')).toBe(1);
+    expect(metrics.counter.get('denylist_remove', 'failure')).toBe(0);
+    expect(metrics.histogram.snapshot('denylist_remove').count).toBe(1);
+  });
+
+  it('records denylist_remove failure when a removal throws', async () => {
+    const provider = new MockSanctionsProvider();
+    const writer: DenylistWriter & { removeFromDenylist: jest.Mock } = {
+      addToDenylist: jest.fn(),
+      removeFromDenylist: jest.fn().mockRejectedValue(new Error('remove failed')),
+    };
+    const metrics = new MetricsRegistry();
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [],
+      writer,
+      currentDenylist: [CLEAN_ADDRESS],
+      reconcile: true,
+      metrics,
+    });
+
+    expect(result.failedRemovals).toEqual([{ address: CLEAN_ADDRESS, error: 'remove failed' }]);
+    expect(metrics.counter.get('denylist_remove', 'failure')).toBe(1);
+    expect(metrics.counter.get('denylist_remove', 'success')).toBe(0);
+    expect(metrics.histogram.snapshot('denylist_remove').count).toBe(1);
+  });
+
+  it('does not record denylist_remove in dry-run reconcile mode', async () => {
+    const provider = new MockSanctionsProvider();
+    const writer = makeFakeWriter();
+    const metrics = new MetricsRegistry();
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [],
+      writer,
+      currentDenylist: [CLEAN_ADDRESS],
+      reconcile: true,
+      dryRun: true,
+      metrics,
+    });
+
+    expect(result.plannedRemovals).toEqual([
+      { address: CLEAN_ADDRESS, source: 'mock-watchlist-v1' },
+    ]);
+    expect(metrics.counter.get('denylist_remove', 'success')).toBe(0);
+    expect(metrics.counter.get('denylist_remove', 'failure')).toBe(0);
+    expect(metrics.histogram.snapshot('denylist_remove').count).toBe(0);
   });
 });
 

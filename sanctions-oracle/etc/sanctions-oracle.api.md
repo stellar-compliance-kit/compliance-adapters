@@ -337,7 +337,7 @@ export interface RpcDenylistWriterOptions {
 export function runCli(argv?: string[]): Promise<void>;
 
 // @public (undocumented)
-export type SanctionsPhase = 'address_check' | 'denylist_write';
+export type SanctionsPhase = 'address_check' | 'denylist_write' | 'denylist_remove';
 
 // @public
 export interface SanctionsProvider {

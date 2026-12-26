@@ -543,8 +543,9 @@ Both default to no-op implementations with zero overhead.
   per operation to a pluggable `exporter`. Stellar addresses are **not**
   attached to spans unless `redactPayload: false` is set on the tracer.
 
-Tracked phases: `address_check` (each `provider.checkAddress` call) and
-`denylist_write` (each `add_to_denylist` submission).
+Tracked phases: `address_check` (each `provider.checkAddress` call),
+`denylist_write` (each `add_to_denylist` submission), and `denylist_remove`
+(each `remove_from_denylist` submission in reconcile mode).
 
 ```ts
 import { MetricsRegistry, DefaultTracer, syncSanctionsToDenylist } from 'sanctions-oracle';
@@ -565,6 +566,7 @@ Sample `expose()` output:
 # TYPE sanctions_oracle_requests_total counter
 sanctions_oracle_requests_total{phase="address_check",outcome="success"} 42
 sanctions_oracle_requests_total{phase="denylist_write",outcome="success"} 3
+sanctions_oracle_requests_total{phase="denylist_remove",outcome="success"} 1
 # HELP sanctions_oracle_duration_ms Histogram of phase durations (ms)
 # TYPE sanctions_oracle_duration_ms histogram
 sanctions_oracle_duration_ms_bucket{phase="address_check",le="100"} 40
