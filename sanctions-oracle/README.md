@@ -943,8 +943,12 @@ Run the CLI with `--every <duration>` for a built-in scheduler, e.g.
 amount to avoid synchronized thundering herds, and an exclusive lock file
 (prevent overlapping runs); a tick that finds the lock held is skipped. The
 default lock lives in the OS temp directory per user; set `--lock-file <path>`
-or `SANCTIONS_ORACLE_SCHEDULER_LOCK` to share it across replicas. Programmatic
-callers can use `runScheduler({ everyMs, jitterMs, run })`.
+or `SANCTIONS_ORACLE_SCHEDULER_LOCK` to share it across replicas. The first
+scheduled sync runs immediately rather than after a full interval, and
+SIGINT/SIGTERM stop the scheduler cleanly: the in-flight sync finishes, the
+lock file is released and the process exits. Programmatic callers can pass
+`runImmediately: false` (the default) to keep the old wait-then-run behaviour
+and an `AbortSignal` via `runScheduler({ everyMs, jitterMs, run, signal })`.
 
 See [`docs/deploy/`](../docs/deploy/README.md) for a Kubernetes CronJob and a
 systemd service + timer; the Helm chart in [`charts/sanctions-oracle`](../charts/sanctions-oracle)

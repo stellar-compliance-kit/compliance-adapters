@@ -172,7 +172,12 @@ export {
  * });
  * ```
  */
-export { withRetry, RetryOptions } from './retry';
+export {
+  withRetry,
+  RetryOptions,
+  defaultShouldRetry,
+  httpStatusFromError,
+} from './retry';
 
 /**
  * @example

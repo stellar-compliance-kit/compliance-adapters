@@ -42,6 +42,20 @@ export interface SchedulerOptions {
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
   stopAfter?: number;
+  /**
+   * Run the first sync immediately instead of sleeping a full interval first.
+   * Default: false, preserving the historical wait-then-run behaviour for
+   * existing programmatic callers; the CLI opts in so a fresh deployment
+   * screens addresses right away instead of after one whole interval.
+   */
+  runImmediately?: boolean;
+  /**
+   * Aborts the scheduler. An aborted signal stops interval sleeps, lets an
+   * in-flight run finish, releases the lock file and resolves the returned
+   * promise so the process can shut down cleanly (the CLI forwards
+   * SIGINT/SIGTERM to this signal).
+   */
+  signal?: AbortSignal;
 }
 
 function lockIsStale(lockPath: string): boolean {
@@ -62,6 +76,9 @@ function lockIsStale(lockPath: string): boolean {
  * run still holds the lock, the tick is skipped instead of starting an
  * overlapping sync. Set `SANCTIONS_ORACLE_SCHEDULER_LOCK` to share the lock
  * across containers mounting the same volume.
+ *
+ * Pass `runImmediately: true` to run the first sync at startup, and `signal`
+ * to stop the scheduler (the current run finishes and the lock is released).
  */
 export async function runScheduler(options: SchedulerOptions): Promise<void> {
   const {
@@ -74,54 +91,91 @@ export async function runScheduler(options: SchedulerOptions): Promise<void> {
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     random = Math.random,
     stopAfter,
+    runImmediately = false,
+    signal,
   } = options;
   if (!Number.isFinite(everyMs) || everyMs <= 0) throw new Error('everyMs must be positive');
   if (!Number.isFinite(jitterMs) || jitterMs < 0) throw new Error('jitterMs must be non-negative');
 
-  let completed = 0;
-  while (stopAfter === undefined || completed < stopAfter) {
+  let stopped = false;
+  const onAbort = (): void => {
+    stopped = true;
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) stopped = true;
+
+  const sleepUntilNextTick = async (): Promise<void> => {
     const delay = everyMs + Math.floor(random() * jitterMs);
-    await sleep(delay);
-
-    let fd: number;
-    try {
-      fd = fs.openSync(lockPath, 'wx');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (!lockIsStale(lockPath)) {
-        logger?.warn?.('sanctions-oracle: previous sync still running; skipping this tick', {
-          lockPath,
-        });
-        completed += 1;
-        continue;
-      }
-      fs.unlinkSync(lockPath);
-      fd = fs.openSync(lockPath, 'wx');
+    const sleepPromise = Promise.resolve(sleep(delay)).catch(() => undefined);
+    if (!signal) {
+      await sleepPromise;
+      return;
     }
+    // Race the interval sleep against abort so shutdown is never held hostage
+    // by a pending sleep, including injectable test sleeps that never resolve.
+    await Promise.race([
+      sleepPromise,
+      new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      }),
+    ]);
+  };
 
-    try {
-      fs.writeSync(fd, String(process.pid));
-      logger?.info?.('sanctions-oracle: scheduled sync starting', { lockPath });
-      try {
-        await run();
-      } catch (error) {
-        logger?.error?.('sanctions-oracle: scheduled sync failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+  let completed = 0;
+  let firstIteration = true;
+  try {
+    while (!stopped && (stopAfter === undefined || completed < stopAfter)) {
+      if (!runImmediately || !firstIteration) {
+        await sleepUntilNextTick();
+        if (stopped) break;
       }
-      completed += 1;
-    } finally {
-      fs.closeSync(fd);
+      firstIteration = false;
+
+      let fd: number;
       try {
-        fs.unlinkSync(lockPath);
+        fd = fs.openSync(lockPath, 'wx');
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          logger?.warn?.('sanctions-oracle: could not remove scheduler lock', {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (!lockIsStale(lockPath)) {
+          logger?.warn?.('sanctions-oracle: previous sync still running; skipping this tick', {
             lockPath,
+          });
+          completed += 1;
+          continue;
+        }
+        fs.unlinkSync(lockPath);
+        fd = fs.openSync(lockPath, 'wx');
+      }
+
+      try {
+        fs.writeSync(fd, String(process.pid));
+        logger?.info?.('sanctions-oracle: scheduled sync starting', { lockPath });
+        try {
+          await run();
+        } catch (error) {
+          logger?.error?.('sanctions-oracle: scheduled sync failed', {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+        completed += 1;
+      } finally {
+        fs.closeSync(fd);
+        try {
+          fs.unlinkSync(lockPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            logger?.warn?.('sanctions-oracle: could not remove scheduler lock', {
+              lockPath,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       }
     }
+    if (stopped) {
+      logger?.info?.('sanctions-oracle: scheduler stopped; lock released', { lockPath });
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }

@@ -34,7 +34,10 @@ export interface RetryWithBackoffOptions extends BackoffOptions {
   maxAttempts?: number;
   /**
    * Total elapsed-time budget in milliseconds. Retrying stops when the next
-   * delay would push elapsed time past this budget. Defaults to unbounded.
+   * delay would push elapsed time past this budget. Elapsed time is measured
+   * with a monotonic clock ({@link RetryWithBackoffOptions.now}) from the
+   * first attempt, so time spent inside failing operations counts too.
+   * Defaults to unbounded.
    */
   maxElapsedMs?: number;
   /** Predicate to decide if an error should trigger a retry. Defaults to () => true. */
@@ -43,6 +46,12 @@ export interface RetryWithBackoffOptions extends BackoffOptions {
   sleepFn?: (ms: number) => Promise<void>;
   /** Optional AbortSignal to cancel pending sleep and abort retries. */
   signal?: AbortSignal;
+  /**
+   * Monotonic clock used to measure elapsed time against `maxElapsedMs`.
+   * Defaults to `performance.now()` when available (otherwise `Date.now`).
+   * Injectable so tests can simulate slow operations without real sleeps.
+   */
+  now?: () => number;
   /**
    * Invoked before each retry sleep with the 0-based attempt index, the error
    * that triggered the retry, and the computed delay in milliseconds.
@@ -204,8 +213,16 @@ const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
     }
   });
 
+const defaultNow = (): number =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+
 /**
  * Generic retry loop that executes `fn` with exponential backoff on failure.
+ * The `maxElapsedMs` budget is measured with a monotonic clock from the first
+ * attempt, so time spent inside failing operations (e.g. slow timeouts)
+ * counts towards the budget alongside backoff delays.
  *
  * @param fn Async function to execute. Receives the 0-based attempt index.
  * @param options Retry options controlling attempts, backoff, and retry filtering.
@@ -245,8 +262,13 @@ export async function retryWithBackoff<T>(
   const sleepFn = options.sleepFn ?? ((ms: number) => defaultSleep(ms, options.signal));
   const isDecorrelated = options.jitterStrategy === 'decorrelated';
   let prevDelayMs = options.prevDelayMs;
-
-  let elapsedMs = 0;
+  const now = options.now ?? defaultNow;
+  const startedAt = now();
+  let accumulatedDelayMs = 0;
+  // Elapsed time counts both backoff delays and the wall-clock time spent
+  // inside the attempts themselves, so slow failures (timeouts) also consume
+  // the maxElapsedMs budget.
+  const elapsedMs = (): number => Math.max(accumulatedDelayMs, now() - startedAt);
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (options.signal?.aborted) {
@@ -262,7 +284,7 @@ export async function retryWithBackoff<T>(
       }
 
       const delay = computeBackoffDelayMs(attempt, { ...options, prevDelayMs, err });
-      if (maxElapsedMs !== undefined && elapsedMs + delay > maxElapsedMs) {
+      if (maxElapsedMs !== undefined && elapsedMs() + delay > maxElapsedMs) {
         throw err;
       }
 
@@ -271,7 +293,7 @@ export async function retryWithBackoff<T>(
         prevDelayMs = delay;
       }
       await sleepFn(delay);
-      elapsedMs += delay;
+      accumulatedDelayMs += delay;
     }
   }
 

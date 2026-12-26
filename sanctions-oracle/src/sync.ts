@@ -1732,7 +1732,10 @@ OPTIONS:
   --audit-s3 <s3://bucket/prefix>  Write one JSON audit object per event to S3
   --audit-gcs <gs://bucket/prefix> Write one JSON audit object per event to GCS
   --checkpoint <path>         Persist completed addresses to <path> and skip them on re-run
-  --every <duration>          Scheduler mode: repeat every interval, e.g. 15m, 30s, 1h
+  --every <duration>          Scheduler mode: repeat every interval, e.g. 15m, 30s, 1h.
+                               The first scheduled sync runs immediately instead of waiting
+                               a full interval; SIGINT/SIGTERM stop the scheduler cleanly
+                               (an in-flight sync finishes and the lock file is released)
   --jitter <duration>         Add up to this much random delay to each scheduled interval
   --lock-file <path>          Scheduler lock file (default: per-user path in the OS temp dir;
                                also settable via SANCTIONS_ORACLE_SCHEDULER_LOCK)
@@ -1778,13 +1781,27 @@ export async function runCli(argv?: string[]): Promise<void> {
       scheduledArgv.push(processArgv[i]);
     }
   }
-  await runScheduler({
-    everyMs: args.everyMs,
-    jitterMs: args.jitterMs,
-    lockPath: args.lockPath,
-    logger: args.json ? stderrLogger : consoleLogger,
-    run: () => runCliOnce(scheduledArgv),
-  });
+  // The first scheduled sync starts immediately (no full interval of dead
+  // time after a deploy) and SIGINT/SIGTERM abort the scheduler instead of
+  // leaving a lock file behind or postponing the next run indefinitely.
+  const shutdown = new AbortController();
+  const onShutdownSignal = (): void => shutdown.abort();
+  process.once('SIGINT', onShutdownSignal);
+  process.once('SIGTERM', onShutdownSignal);
+  try {
+    await runScheduler({
+      everyMs: args.everyMs,
+      jitterMs: args.jitterMs,
+      lockPath: args.lockPath,
+      logger: args.json ? stderrLogger : consoleLogger,
+      run: () => runCliOnce(scheduledArgv),
+      runImmediately: true,
+      signal: shutdown.signal,
+    });
+  } finally {
+    process.off('SIGINT', onShutdownSignal);
+    process.off('SIGTERM', onShutdownSignal);
+  }
 }
 
 async function runCliOnce(argv?: string[]): Promise<void> {
