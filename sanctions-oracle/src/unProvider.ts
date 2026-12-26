@@ -110,9 +110,46 @@ export class UnSanctionsProvider implements SanctionsProvider {
   }
 
   /** Fetch helper for callers that want to load the published feed themselves. */
-  static async fromUrl(url: string, fetchImpl: typeof fetch = fetch): Promise<UnSanctionsProvider> {
-    const response = await fetchImpl(url);
+  static async fromUrl(
+    url: string,
+    fetchImplOrOptions:
+      | typeof fetch
+      | { fetchImpl?: typeof fetch; timeoutMs?: number; allowEmpty?: boolean } = fetch,
+  ): Promise<UnSanctionsProvider> {
+    const opts =
+      typeof fetchImplOrOptions === 'function'
+        ? { fetchImpl: fetchImplOrOptions }
+        : fetchImplOrOptions;
+    const fetchImpl = opts.fetchImpl ?? fetch;
+    const timeoutMs = opts.timeoutMs ?? 30_000;
+    const allowEmpty = opts.allowEmpty ?? false;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(url, { signal: controller.signal });
+    } catch (error) {
+      const isTimeout =
+        error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+      throw new Error(
+        isTimeout
+          ? `Fetching UN sanctions XML timed out after ${timeoutMs} ms`
+          : `Failed to fetch UN sanctions XML: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
     if (!response.ok) throw new Error(`Failed to fetch UN sanctions XML: ${response.status}`);
-    return new UnSanctionsProvider({ xml: await response.text(), source: UN_SANCTIONS_SOURCE });
+    const xml = await response.text();
+    if (!/<CONSOLIDATED_LIST\b/i.test(xml)) {
+      throw new Error('UN sanctions response is missing expected <CONSOLIDATED_LIST> root element');
+    }
+    const provider = new UnSanctionsProvider({ xml, source: UN_SANCTIONS_SOURCE });
+    if (!allowEmpty && provider.entries.length === 0) {
+      throw new Error('UN sanctions XML contained zero entries (pass allowEmpty: true to permit)');
+    }
+    return provider;
   }
 }

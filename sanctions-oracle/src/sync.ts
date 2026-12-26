@@ -5,6 +5,7 @@
 
 import * as fs from 'fs';
 import {
+  Account,
   Contract,
   Keypair,
   Transaction,
@@ -12,6 +13,7 @@ import {
   TransactionBuilder,
   BASE_FEE,
   nativeToScVal,
+  scValToNative,
   rpc,
 } from '@stellar/stellar-sdk';
 import { isValidScreeningAddress, normalizeStellarAddress } from '@compliance-adapters/shared';
@@ -202,7 +204,78 @@ export interface DenylistWriter {
   ): Promise<{ hash: string; auditLog?: AuditLogEntry }>;
 }
 
+export interface DenylistReader {
+  isDenylisted(address: string): Promise<boolean>;
+  getDenylistedAddresses?(addresses: string[]): Promise<Set<string>>;
+}
+
+export interface RpcDenylistReaderOptions {
+  rpcUrl: string;
+  networkPassphrase: string;
+  contractId: string;
+  /** Optional account ID used to simulate read-only contract calls. */
+  sourceAccount?: string;
+  /** Max concurrent RPC simulation calls for batch reads. Defaults to 5. */
+  concurrency?: number;
+}
+
+const DEFAULT_READER_ACCOUNT = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+
+export function createRpcDenylistReader(options: RpcDenylistReaderOptions): DenylistReader {
+  const {
+    rpcUrl,
+    networkPassphrase,
+    contractId,
+    sourceAccount = DEFAULT_READER_ACCOUNT,
+    concurrency = 5,
+  } = options;
+  const server = new rpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith('http://') });
+  const contract = new Contract(contractId);
+  const maxConcurrency = Math.max(1, Math.floor(concurrency));
+
+  async function isDenylisted(address: string): Promise<boolean> {
+    const normalized = normalizeStellarAddress(address);
+    const dummyAccount = new Account(sourceAccount, '0');
+    const tx = new TransactionBuilder(dummyAccount, {
+      fee: BASE_FEE,
+      networkPassphrase,
+    })
+      .addOperation(contract.call('is_denylisted', nativeToScVal(normalized, { type: 'address' })))
+      .setTimeout(30)
+      .build();
+
+    const sim = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      throw new Error(`sanctions-oracle: is_denylisted simulation failed: ${sim.error}`);
+    }
+    const retval = sim.result?.retval;
+    return retval ? Boolean(scValToNative(retval)) : false;
+  }
+
+  async function getDenylistedAddresses(addresses: string[]): Promise<Set<string>> {
+    const listed = new Set<string>();
+    const queue = [...addresses];
+    const workers = Array.from({ length: Math.min(maxConcurrency, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const next = queue.shift();
+        if (!next) continue;
+        if (await isDenylisted(next)) {
+          listed.add(normalizeStellarAddress(next));
+        }
+      }
+    });
+    await Promise.all(workers);
+    return listed;
+  }
+
+  return { isDenylisted, getDenylistedAddresses };
+}
+
 export interface SyncOptions {
+  /** Optional reader used to verify on-chain denylist state before writing. */
+  denylistReader?: DenylistReader;
+  /** When true (and denylistReader is provided), skip addresses already on-chain. */
+  skipAlreadyDenylisted?: boolean;
   provider: SanctionsProvider;
   /**
    * Candidate addresses to check. In a real deployment this might come
@@ -902,6 +975,12 @@ async function syncSanctionsToDenylistInner(options: SyncOptions): Promise<SyncR
           ) => Promise<{ hash: string; auditLog?: AuditLogEntry }>;
         };
         let result: { hash: string; auditLog?: AuditLogEntry };
+        if (options.skipAlreadyDenylisted && options.denylistReader) {
+          const alreadyListed = await options.denylistReader.isDenylisted(address);
+          if (alreadyListed) {
+            continue;
+          }
+        }
         if (writerExt.addToDenylistWithSource) {
           result = await writerExt.addToDenylistWithSource(address, source);
         } else {

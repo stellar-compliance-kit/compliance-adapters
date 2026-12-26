@@ -123,8 +123,13 @@ export class CsvSanctionsProvider implements SanctionsProvider {
 
       const rows = parseCsv(fs.readFileSync(this.csvPath, 'utf-8'));
 
-      // Skip header row
-      for (let i = 1; i < rows.length; i++) {
+      // Treat the first row as data when it contains a valid Stellar address;
+      // otherwise treat it as a header row and skip it.
+      const firstRowAddress = rows[0]?.[0] ? normalizeStellarAddress(rows[0][0]) : '';
+      const startIndex =
+        rows.length > 0 && isValidScreeningAddress(firstRowAddress) ? 0 : 1;
+
+      for (let i = startIndex; i < rows.length; i++) {
         const fields = rows[i];
         if (fields.length === 1 && fields[0].trim() === '') continue;
 
