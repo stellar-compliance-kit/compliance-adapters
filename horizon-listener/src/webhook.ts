@@ -55,7 +55,15 @@ export interface WebhookSender {
    * is nested under it instead of starting a new root trace. It takes
    * precedence over the constructor's `parentContext` option.
    */
-  send(event: RawContractEvent, context?: TracingContext): Promise<void>;
+  send(event: RawContractEvent, context?: TracingContext, signal?: AbortSignal): Promise<void>;
+  /**
+   * Optional batch delivery method used by listeners when batching is enabled.
+   */
+  sendBatch?(
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ): Promise<void>;
 }
 
 /**
@@ -270,6 +278,12 @@ export class HttpWebhookSender implements WebhookSender {
   private readonly dispatcher: unknown;
   private buffer: PendingDelivery[] = [];
   private batchTimer: NodeJS.Timeout | undefined;
+  private readonly inFlight = new Set<Promise<void>>();
+
+  /** Returns true when `batchSize > 1` (batching mode is enabled). */
+  get isBatching(): boolean {
+    return this.batchSize > 1;
+  }
 
   constructor(options: HttpWebhookSenderOptions) {
     // Validate URL is syntactically valid and has a protocol (http/https)
@@ -337,11 +351,15 @@ export class HttpWebhookSender implements WebhookSender {
    * await sender.send({ id: 'evt-1', ledger: 123, contractId: 'C...', topics: [], value: '' });
    * ```
    */
-  async send(event: RawContractEvent, context?: TracingContext): Promise<void> {
+  async send(
+    event: RawContractEvent,
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ): Promise<void> {
     this.relayContext = context;
     if (this.batchSize <= 1) {
       const payload: WebhookEventPayload = { schemaVersion: WEBHOOK_SCHEMA_VERSION, event };
-      return this.deliver(JSON.stringify(payload), event.id, [event.id]);
+      return this.deliver(JSON.stringify(payload), event.id, [event.id], signal);
     }
     return new Promise<void>((resolve, reject) => {
       this.buffer.push({ event, context, resolve, reject });
@@ -358,18 +376,23 @@ export class HttpWebhookSender implements WebhookSender {
    * bypassing the batch buffer. The idempotency key is derived from the event
    * ids, so retries of the same batch can be deduplicated by receivers.
    */
-  async sendBatch(events: RawContractEvent[], context?: TracingContext): Promise<void> {
+  async sendBatch(
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (events.length === 0) return;
     this.relayContext = context;
     const ids = events.map((e) => e.id);
     const idempotencyKey = createHmac('sha256', 'batch').update(ids.join(',')).digest('hex');
     const payload: WebhookBatchPayload = { schemaVersion: WEBHOOK_SCHEMA_VERSION, events };
-    await this.deliver(JSON.stringify(payload), idempotencyKey, ids);
+    await this.deliver(JSON.stringify(payload), idempotencyKey, ids, signal);
   }
 
   /**
-   * Delivers any partially-filled batch immediately. Call on shutdown so
-   * buffered events are not lost. No-op when batching is disabled.
+   * Delivers any partially-filled batch immediately and waits for any
+   * in-flight batch deliveries (including timer-triggered ones) to complete.
+   * Call on shutdown so buffered or in-flight events are not lost.
    *
    * @example
    * ```ts
@@ -385,21 +408,33 @@ export class HttpWebhookSender implements WebhookSender {
     }
     const pending = this.buffer;
     this.buffer = [];
-    if (pending.length === 0) return;
-    const events = pending.map((p) => p.event);
-    const ids = events.map((e) => e.id);
-    // Stable across retries of the same batch, so receivers can deduplicate.
-    const idempotencyKey = createHmac('sha256', 'batch').update(ids.join(',')).digest('hex');
-    // The batch spans the relay contexts of its buffered events; parent under
-    // the first one so the delivery stays in the relay's trace.
-    this.relayContext = pending[0]?.context;
-    try {
+    if (pending.length > 0) {
+      const events = pending.map((p) => p.event);
+      const ids = events.map((e) => e.id);
+      // Stable across retries of the same batch, so receivers can deduplicate.
+      const idempotencyKey = createHmac('sha256', 'batch').update(ids.join(',')).digest('hex');
+      // The batch spans the relay contexts of its buffered events; parent under
+      // the first one so the delivery stays in the relay's trace.
+      this.relayContext = pending[0]?.context;
       const payload: WebhookBatchPayload = { schemaVersion: WEBHOOK_SCHEMA_VERSION, events };
-      await this.deliver(JSON.stringify(payload), idempotencyKey, ids);
-      pending.forEach((p) => p.resolve());
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      pending.forEach((p) => p.reject(error));
+      const delivery = this.deliver(JSON.stringify(payload), idempotencyKey, ids).then(
+        () => {
+          pending.forEach((p) => p.resolve());
+        },
+        (err) => {
+          const error = err instanceof Error ? err : new Error(String(err));
+          pending.forEach((p) => p.reject(error));
+        },
+      );
+      this.inFlight.add(delivery);
+      try {
+        await delivery;
+      } finally {
+        this.inFlight.delete(delivery);
+      }
+    }
+    if (this.inFlight.size > 0) {
+      await Promise.allSettled([...this.inFlight]);
     }
   }
 
@@ -418,7 +453,12 @@ export class HttpWebhookSender implements WebhookSender {
     return this.flush();
   }
 
-  private async deliver(body: string, idempotencyKey: string, eventIds: string[]): Promise<void> {
+  private async deliver(
+    body: string,
+    idempotencyKey: string,
+    eventIds: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       // Derived from the event id, so identical across retries of one event.
@@ -457,9 +497,46 @@ export class HttpWebhookSender implements WebhookSender {
     let lastError: Error | undefined;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      if (signal?.aborted) {
+        const abortErr =
+          signal.reason instanceof Error
+            ? signal.reason
+            : new Error(String(signal.reason ?? 'Webhook delivery aborted'));
+        span.end('error', abortErr);
+        throw abortErr;
+      }
+
       if (attempt > 0) {
         const delayMs = computeBackoffDelayMs(attempt - 1);
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        try {
+          await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new Error(String(signal.reason ?? 'Webhook delivery aborted')),
+              );
+              return;
+            }
+            const onAbort = (): void => {
+              clearTimeout(timer);
+              reject(
+                signal?.reason instanceof Error
+                  ? signal.reason
+                  : new Error(String(signal?.reason ?? 'Webhook delivery aborted')),
+              );
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, delayMs);
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        } catch (abortErr) {
+          const err = abortErr instanceof Error ? abortErr : new Error(String(abortErr));
+          span.end('error', err);
+          throw err;
+        }
       }
 
       const start = Date.now();
@@ -475,10 +552,18 @@ export class HttpWebhookSender implements WebhookSender {
             .join(',');
         }
 
-        const controller = this.timeoutMs ? new AbortController() : undefined;
+        const controller = this.timeoutMs || signal ? new AbortController() : undefined;
         let timeoutHandle: NodeJS.Timeout | undefined;
+        const onExternalAbort = (): void => controller?.abort(signal?.reason);
 
         try {
+          if (controller && signal) {
+            if (signal.aborted) {
+              controller.abort(signal.reason);
+            } else {
+              signal.addEventListener('abort', onExternalAbort, { once: true });
+            }
+          }
           if (controller && this.timeoutMs) {
             timeoutHandle = setTimeout(() => controller.abort(), this.timeoutMs);
           }
@@ -511,6 +596,9 @@ export class HttpWebhookSender implements WebhookSender {
           if (timeoutHandle) {
             clearTimeout(timeoutHandle);
           }
+          if (signal) {
+            signal.removeEventListener('abort', onExternalAbort);
+          }
         }
       } catch (error) {
         const httpError = error instanceof WebhookHttpError ? error : undefined;
@@ -525,7 +613,7 @@ export class HttpWebhookSender implements WebhookSender {
         // transient and keep retrying up to maxRetries.
         const isPermanentClientError =
           httpError !== undefined && httpError.status >= 400 && httpError.status < 500;
-        if (isPermanentClientError || attempt === this.maxRetries) {
+        if (signal?.aborted || isPermanentClientError || attempt === this.maxRetries) {
           span.end('error', lastError);
           throw lastError;
         }

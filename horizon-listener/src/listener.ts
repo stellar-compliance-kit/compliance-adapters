@@ -57,7 +57,23 @@ export interface HorizonListenerOptions {
    * `HttpWebhookSender` can nest their delivery spans under it:
    * `send(event, context)`. Handlers that ignore it keep working unchanged.
    */
-  onEvent: (event: RawContractEvent, context?: TracingContext) => Promise<void> | void;
+  onEvent: (
+    event: RawContractEvent,
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
+  /**
+   * Optional batch handler invoked once per non-empty page instead of calling
+   * `onEvent` one event at a time. Allows batched sinks (e.g.
+   * `HttpWebhookSender` with `batchSize > 1`) to deliver an entire page in a
+   * single request even at the default `concurrency: 1`, while keeping the
+   * guarantee that the cursor advances only after delivery succeeds.
+   */
+  onBatch?: (
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
   onEventFailure?: (event: RawContractEvent, error: unknown) => void | Promise<void>;
   /** Retry failed event handlers. `maxRetries` is the maximum number of attempts. */
   eventRetry?: { maxRetries?: number; jitter?: boolean; baseMs?: number; maxMs?: number };
@@ -225,6 +241,12 @@ export class HorizonListener {
   private readonly onEvent: (
     event: RawContractEvent,
     context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
+  private readonly onBatch?: (
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
   ) => Promise<void> | void;
   private readonly onEventFailure?: (
     event: RawContractEvent,
@@ -244,7 +266,11 @@ export class HorizonListener {
   private readonly onGap: 'fail' | 'skipToOldest';
   private readonly cursorStore?: CursorStore;
   private readonly continueOnFailureHandlerError: boolean;
-  private handler: (event: RawContractEvent, context?: TracingContext) => Promise<void> | void;
+  private handler: (
+    event: RawContractEvent,
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
 
   private cursor: string | undefined;
   private running = false;
@@ -252,10 +278,12 @@ export class HorizonListener {
   private attempt = 0;
   private backfilling = false;
   private sleepAbortController: AbortController | undefined;
+  private runAbortController: AbortController | undefined;
 
   constructor(options: HorizonListenerOptions) {
     this.eventSource = options.eventSource;
     this.onEvent = options.onEvent;
+    this.onBatch = options.onBatch;
     this.onEventFailure = options.onEventFailure;
     this.eventRetry = options.eventRetry;
     this.pollIntervalMs = options.pollIntervalMs ?? 5000;
@@ -406,202 +434,211 @@ export class HorizonListener {
   private async run(): Promise<void> {
     this.running = true;
     this.attempt = 0;
+    this.runAbortController = new AbortController();
 
-    if (this.cursorStore) {
-      const stored = await this.cursorStore.load();
-      if (stored != null) {
-        this.cursor = stored;
-        this.backfilling = false;
-        this.logger.info('horizon-listener: resumed from stored cursor', stored);
-      }
-    }
-
-    while (this.running) {
-      // ── rpc_poll span ────────────────────────────────────────────────────
-      const pollSpan = this.tracer.startSpan('rpc_poll');
-      pollSpan.setAttribute('poll.attempt', this.attempt);
-
-      let response: { events: RawContractEvent[]; nextCursor: string; latestLedger?: number };
-      const pollStart = Date.now();
-      try {
-        response = await this.eventSource.getEvents(this.cursor);
-      } catch (err) {
-        const pollDuration = Date.now() - pollStart;
-        this.metrics.counter.inc('rpc_poll', 'failure');
-        this.metrics.histogram.observe('rpc_poll', pollDuration);
-
-        this.attempt += 1;
-        pollSpan.setAttribute('poll.attempt', this.attempt);
-        pollSpan.end('error', err instanceof Error ? err : new Error(String(err)));
-
-        if (err instanceof StartLedgerAheadOfNetworkError) {
-          this.running = false;
-          this.logger.error(
-            `horizon-listener: startLedger ${err.requested} is ahead of the network's latest ` +
-              `ledger ${err.latestLedger}; refusing to replay history`,
-            err,
-          );
-          throw err;
+    try {
+      if (this.cursorStore) {
+        const stored = await this.cursorStore.load();
+        if (stored != null) {
+          this.cursor = stored;
+          this.backfilling = false;
+          this.logger.info('horizon-listener: resumed from stored cursor', stored);
         }
+      }
 
-        if (err instanceof CursorOutOfRangeError) {
-          if (
-            this.onGap === 'skipToOldest' &&
-            err.oldestAvailable != null &&
-            this.eventSource.resetToLedger
-          ) {
-            const requested = Number(err.requested);
-            const gap = Number.isFinite(requested) ? err.oldestAvailable - requested : 'unknown';
-            this.logger.warn(
-              `horizon-listener: requested history was pruned; skipping to oldest available ledger ` +
-                `${err.oldestAvailable} (gap: ${gap} ledgers)`,
+      while (this.running) {
+        // ── rpc_poll span ────────────────────────────────────────────────────
+        const pollSpan = this.tracer.startSpan('rpc_poll');
+        pollSpan.setAttribute('poll.attempt', this.attempt);
+
+        let response: { events: RawContractEvent[]; nextCursor: string; latestLedger?: number };
+        const pollStart = Date.now();
+        try {
+          response = await this.eventSource.getEvents(this.cursor);
+        } catch (err) {
+          const pollDuration = Date.now() - pollStart;
+          this.metrics.counter.inc('rpc_poll', 'failure');
+          this.metrics.histogram.observe('rpc_poll', pollDuration);
+
+          this.attempt += 1;
+          pollSpan.setAttribute('poll.attempt', this.attempt);
+          pollSpan.end('error', err instanceof Error ? err : new Error(String(err)));
+
+          if (err instanceof StartLedgerAheadOfNetworkError) {
+            this.running = false;
+            this.logger.error(
+              `horizon-listener: startLedger ${err.requested} is ahead of the network's latest ` +
+                `ledger ${err.latestLedger}; refusing to replay history`,
               err,
             );
-            this.eventSource.resetToLedger(err.oldestAvailable);
-            this.cursor = undefined;
-            this.attempt = 0;
-            continue;
+            throw err;
           }
-          this.running = false;
-          this.logger.error(
-            'horizon-listener: cursor is outside the RPC retention window, stopping',
+
+          if (err instanceof CursorOutOfRangeError) {
+            if (
+              this.onGap === 'skipToOldest' &&
+              err.oldestAvailable != null &&
+              this.eventSource.resetToLedger
+            ) {
+              const requested = Number(err.requested);
+              const gap = Number.isFinite(requested) ? err.oldestAvailable - requested : 'unknown';
+              this.logger.warn(
+                `horizon-listener: requested history was pruned; skipping to oldest available ledger ` +
+                  `${err.oldestAvailable} (gap: ${gap} ledgers)`,
+                err,
+              );
+              this.eventSource.resetToLedger(err.oldestAvailable);
+              this.cursor = undefined;
+              this.attempt = 0;
+              continue;
+            }
+            this.running = false;
+            this.logger.error(
+              'horizon-listener: cursor is outside the RPC retention window, stopping',
+              err,
+            );
+            throw err;
+          }
+
+          this.logger.warn(
+            `horizon-listener: poll failed (attempt ${this.attempt}/${this.maxRetries}), backing off`,
             err,
           );
-          throw err;
-        }
 
-        this.logger.warn(
-          `horizon-listener: poll failed (attempt ${this.attempt}/${this.maxRetries}), backing off`,
-          err,
-        );
-
-        if (this.attempt >= this.maxRetries) {
-          this.running = false;
-          this.metrics.counter.inc('rpc_poll', 'cancelled');
-          // Mark the final poll as cancelled (we gave up, not a transient error)
-          this.tracer.startSpan('rpc_poll').end('cancelled');
-          throw new Error(
-            `horizon-listener: giving up after ${this.attempt} consecutive failed polls`,
-          );
-        }
-
-        // `attempt` is one-based for retry limits, while backoff uses a zero-based exponent.
-        const delayMs = computeBackoffDelayMs(this.attempt - 1, this.backoffOptions);
-        this.sleepAbortController = new AbortController();
-        try {
-          await this.sleep(delayMs, this.sleepAbortController.signal);
-        } catch (sleepErr) {
-          if (this.sleepAbortController.signal.aborted) {
-            break;
+          if (this.attempt >= this.maxRetries) {
+            this.running = false;
+            this.metrics.counter.inc('rpc_poll', 'cancelled');
+            // Mark the final poll as cancelled (we gave up, not a transient error)
+            this.tracer.startSpan('rpc_poll').end('cancelled');
+            throw new Error(
+              `horizon-listener: giving up after ${this.attempt} consecutive failed polls`,
+            );
           }
-          throw sleepErr;
-        } finally {
-          this.sleepAbortController = undefined;
-        }
-        continue;
-      }
 
-      const pollDuration = Date.now() - pollStart;
-      this.metrics.counter.inc('rpc_poll', 'success');
-      this.metrics.histogram.observe('rpc_poll', pollDuration);
-      this.metrics.gauge.set('rpc_poll', response.events.length);
-      pollSpan.setAttribute('poll.event_count', response.events.length);
-      pollSpan.end('ok');
-
-      this.attempt = 0;
-
-      const relayContext = { traceId: pollSpan.traceId, spanId: pollSpan.spanId };
-      const pageOutcome = await this.processPage(response.events, relayContext);
-
-      if (pageOutcome === 'retry') {
-        // A failure handler threw and the caller wants to retry rather than
-        // drop the event: keep the cursor on the current page and back off.
-        this.attempt += 1;
-        this.metrics.counter.inc('event_relay', 'failure_handler_error');
-        this.logger.warn(
-          `horizon-listener: onEventFailure threw; retrying page (attempt ${this.attempt}/${this.maxRetries})`,
-        );
-        if (this.attempt >= this.maxRetries) {
-          this.running = false;
-          throw new Error(
-            `horizon-listener: giving up after ${this.attempt} consecutive failed polls`,
-          );
-        }
-        const delayMs = computeBackoffDelayMs(this.attempt - 1, this.backoffOptions);
-        this.sleepAbortController = new AbortController();
-        try {
-          await this.sleep(delayMs, this.sleepAbortController.signal);
-        } catch (sleepErr) {
-          if (this.sleepAbortController.signal.aborted) {
-            break;
-          }
-          throw sleepErr;
-        } finally {
-          this.sleepAbortController = undefined;
-        }
-        continue;
-      }
-
-      this.cursor = response.nextCursor;
-      if (this.cursorStore) {
-        await this.cursorStore.save(this.cursor);
-      }
-
-      // Position of the returned cursor, used both for the lag metric and to
-      // decide whether backfill has actually reached the chain head. An empty
-      // page can still carry an advanced cursor while more ledgers remain, so
-      // page emptiness alone must not end backfill.
-      const cursorLedger = this.resolveCursorLedger(response);
-      // Without a known chain head, fall back to the page-emptiness signal.
-      const caughtUp =
-        response.latestLedger != null && cursorLedger != null
-          ? cursorLedger >= response.latestLedger
-          : response.events.length === 0;
-
-      if (response.latestLedger != null && cursorLedger != null) {
-        this.metrics.setLedgerLag(Math.max(0, response.latestLedger - cursorLedger));
-      } else if (response.latestLedger != null && response.events.length === 0) {
-        // An empty page with an opaque cursor means nothing is left to read.
-        this.metrics.setLedgerLag(0);
-      }
-      this.logger.debug('horizon-listener: cursor advanced', this.cursor);
-
-      if (this.backfilling) {
-        if (caughtUp) {
-          this.backfilling = false;
-          this.logger.info('horizon-listener: backfill complete, switching to live polling');
-        } else {
-          this.logger.debug(
-            `horizon-listener: backfill page consumed (${response.events.length} events), fetching next page`,
-          );
-          if (!this.running) {
-            break;
+          // `attempt` is one-based for retry limits, while backoff uses a zero-based exponent.
+          const delayMs = computeBackoffDelayMs(this.attempt - 1, this.backoffOptions);
+          this.sleepAbortController = new AbortController();
+          try {
+            await this.sleep(delayMs, this.sleepAbortController.signal);
+          } catch (sleepErr) {
+            if (this.sleepAbortController.signal.aborted) {
+              break;
+            }
+            throw sleepErr;
+          } finally {
+            this.sleepAbortController = undefined;
           }
           continue;
         }
-      }
 
-      if (!this.running) {
-        break;
-      }
+        const pollDuration = Date.now() - pollStart;
+        this.metrics.counter.inc('rpc_poll', 'success');
+        this.metrics.histogram.observe('rpc_poll', pollDuration);
+        this.metrics.gauge.set('rpc_poll', response.events.length);
+        pollSpan.setAttribute('poll.event_count', response.events.length);
+        pollSpan.end('ok');
 
-      // In stream mode, skip sleeping when events were returned so the next
-      // page is fetched immediately; only sleep during quiet periods.
-      if (this.mode === 'stream' && response.events.length > 0) {
-        continue;
-      }
+        this.attempt = 0;
 
-      this.sleepAbortController = new AbortController();
-      try {
-        await this.sleep(this.pollIntervalMs, this.sleepAbortController.signal);
-      } catch (sleepErr) {
-        if (this.sleepAbortController.signal.aborted) {
+        const relayContext = { traceId: pollSpan.traceId, spanId: pollSpan.spanId };
+        const pageOutcome = await this.processPage(response.events, relayContext);
+
+        if (pageOutcome === 'aborted') {
           break;
         }
-        throw sleepErr;
-      } finally {
-        this.sleepAbortController = undefined;
+
+        if (pageOutcome === 'retry') {
+          // A failure handler threw and the caller wants to retry rather than
+          // drop the event: keep the cursor on the current page and back off.
+          this.attempt += 1;
+          this.metrics.counter.inc('event_relay', 'failure_handler_error');
+          this.logger.warn(
+            `horizon-listener: onEventFailure threw; retrying page (attempt ${this.attempt}/${this.maxRetries})`,
+          );
+          if (this.attempt >= this.maxRetries) {
+            this.running = false;
+            throw new Error(
+              `horizon-listener: giving up after ${this.attempt} consecutive failed polls`,
+            );
+          }
+          const delayMs = computeBackoffDelayMs(this.attempt - 1, this.backoffOptions);
+          this.sleepAbortController = new AbortController();
+          try {
+            await this.sleep(delayMs, this.sleepAbortController.signal);
+          } catch (sleepErr) {
+            if (this.sleepAbortController.signal.aborted) {
+              break;
+            }
+            throw sleepErr;
+          } finally {
+            this.sleepAbortController = undefined;
+          }
+          continue;
+        }
+
+        this.cursor = response.nextCursor;
+        if (this.cursorStore) {
+          await this.cursorStore.save(this.cursor);
+        }
+
+        // Position of the returned cursor, used both for the lag metric and to
+        // decide whether backfill has actually reached the chain head. An empty
+        // page can still carry an advanced cursor while more ledgers remain, so
+        // page emptiness alone must not end backfill.
+        const cursorLedger = this.resolveCursorLedger(response);
+        // Without a known chain head, fall back to the page-emptiness signal.
+        const caughtUp =
+          response.latestLedger != null && cursorLedger != null
+            ? cursorLedger >= response.latestLedger
+            : response.events.length === 0;
+
+        if (response.latestLedger != null && cursorLedger != null) {
+          this.metrics.setLedgerLag(Math.max(0, response.latestLedger - cursorLedger));
+        } else if (response.latestLedger != null && response.events.length === 0) {
+          // An empty page with an opaque cursor means nothing is left to read.
+          this.metrics.setLedgerLag(0);
+        }
+        this.logger.debug('horizon-listener: cursor advanced', this.cursor);
+
+        if (this.backfilling) {
+          if (caughtUp) {
+            this.backfilling = false;
+            this.logger.info('horizon-listener: backfill complete, switching to live polling');
+          } else {
+            this.logger.debug(
+              `horizon-listener: backfill page consumed (${response.events.length} events), fetching next page`,
+            );
+            if (!this.running) {
+              break;
+            }
+            continue;
+          }
+        }
+
+        if (!this.running) {
+          break;
+        }
+
+        // In stream mode, skip sleeping when events were returned so the next
+        // page is fetched immediately; only sleep during quiet periods.
+        if (this.mode === 'stream' && response.events.length > 0) {
+          continue;
+        }
+
+        this.sleepAbortController = new AbortController();
+        try {
+          await this.sleep(this.pollIntervalMs, this.sleepAbortController.signal);
+        } catch (sleepErr) {
+          if (this.sleepAbortController.signal.aborted) {
+            break;
+          }
+          throw sleepErr;
+        } finally {
+          this.sleepAbortController = undefined;
+        }
       }
+    } finally {
+      this.runAbortController = undefined;
     }
   }
 
@@ -625,11 +662,16 @@ export class HorizonListener {
   private async processPage(
     events: RawContractEvent[],
     relayContext: TracingContext,
-  ): Promise<'ok' | 'retry'> {
+  ): Promise<'ok' | 'retry' | 'aborted'> {
+    if (this.onBatch && this.handler === this.onEvent && events.length > 0) {
+      return this.processBatch(events, relayContext);
+    }
+
     if (this.concurrency <= 1) {
       for (const event of events) {
-        if ((await this.processEvent(event, relayContext)) === 'retry') {
-          return 'retry';
+        const outcome = await this.processEvent(event, relayContext);
+        if (outcome !== 'ok') {
+          return outcome;
         }
       }
       return 'ok';
@@ -644,26 +686,108 @@ export class HorizonListener {
     });
 
     const queue = [...lanes.values()];
-    let retry = false;
+    let outcome: 'ok' | 'retry' | 'aborted' = 'ok';
     const worker = async (): Promise<void> => {
       for (let lane = queue.shift(); lane; lane = queue.shift()) {
         for (const event of lane) {
-          if (retry) return;
-          if ((await this.processEvent(event, relayContext)) === 'retry') {
-            retry = true;
+          if (outcome !== 'ok') return;
+          const res = await this.processEvent(event, relayContext);
+          if (res !== 'ok') {
+            outcome = res;
             return;
           }
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.concurrency, queue.length) }, worker));
-    return retry ? 'retry' : 'ok';
+    return outcome;
+  }
+
+  private async processBatch(
+    events: RawContractEvent[],
+    relayContext: TracingContext,
+  ): Promise<'ok' | 'retry' | 'aborted'> {
+    const relayStart = Date.now();
+    const relaySpan = this.tracer.startSpan('event_relay', relayContext);
+    relaySpan.setAttribute('event.batch_size', events.length);
+    const handlerContext: TracingContext = { traceId: relaySpan.traceId, spanId: relaySpan.spanId };
+    const signal = this.runAbortController?.signal;
+
+    const maxEventAttempts = this.eventRetry ? Math.max(1, this.eventRetry.maxRetries ?? 3) : 1;
+    let batchError: unknown;
+    let batchSucceeded = false;
+
+    for (let eventAttempt = 1; eventAttempt <= maxEventAttempts; eventAttempt += 1) {
+      if (signal?.aborted) {
+        relaySpan.end('cancelled');
+        return 'aborted';
+      }
+      try {
+        await this.onBatch!(events, handlerContext, signal);
+        batchSucceeded = true;
+        break;
+      } catch (err) {
+        if (signal?.aborted) {
+          relaySpan.end('cancelled');
+          return 'aborted';
+        }
+        batchError = err;
+        if (eventAttempt >= maxEventAttempts) {
+          break;
+        }
+        const delayMs = computeBackoffDelayMs(eventAttempt - 1, this.eventRetry);
+        this.logger.warn(
+          `horizon-listener: onBatch failed (attempt ${eventAttempt}/${maxEventAttempts}), retrying in ${delayMs}ms`,
+          err,
+        );
+        try {
+          await this.sleep(delayMs, signal);
+        } catch (sleepErr) {
+          if (signal?.aborted) {
+            relaySpan.end('cancelled');
+            return 'aborted';
+          }
+          throw sleepErr;
+        }
+      }
+    }
+
+    if (batchSucceeded) {
+      const relayDuration = Date.now() - relayStart;
+      this.metrics.counter.inc('event_relay', 'success');
+      this.metrics.histogram.observe('event_relay', relayDuration);
+      relaySpan.end('ok');
+      return 'ok';
+    }
+
+    const relayDuration = Date.now() - relayStart;
+    this.logger.error('horizon-listener: onBatch handler threw', batchError);
+    this.metrics.counter.inc('event_relay', 'failure');
+    this.metrics.histogram.observe('event_relay', relayDuration);
+    relaySpan.end(
+      'error',
+      batchError instanceof Error ? batchError : new Error(String(batchError)),
+    );
+    if (this.onEventFailure) {
+      for (const event of events) {
+        try {
+          await this.onEventFailure(event, batchError);
+        } catch (failureErr) {
+          this.logger.error('horizon-listener: onEventFailure handler threw', failureErr);
+          if (!this.continueOnFailureHandlerError) {
+            return 'retry';
+          }
+          this.metrics.counter.inc('event_relay', 'failure_handler_error');
+        }
+      }
+    }
+    return 'ok';
   }
 
   private async processEvent(
     event: RawContractEvent,
     relayContext: TracingContext,
-  ): Promise<'ok' | 'retry'> {
+  ): Promise<'ok' | 'retry' | 'aborted'> {
     const relayStart = Date.now();
     // ── event_relay span ───────────────────────────────────────────────
     // Parent is the poll span so spans form a coherent tree:
@@ -679,6 +803,7 @@ export class HorizonListener {
     // their spans (rpc_poll → event_relay → webhook) instead of starting a
     // fresh root trace per delivery.
     const handlerContext: TracingContext = { traceId: relaySpan.traceId, spanId: relaySpan.spanId };
+    const signal = this.runAbortController?.signal;
 
     this.logger.info('horizon-listener: received contract event', event);
     const maxEventAttempts = this.eventRetry ? Math.max(1, this.eventRetry.maxRetries ?? 3) : 1;
@@ -686,22 +811,42 @@ export class HorizonListener {
     let eventSucceeded = false;
 
     for (let eventAttempt = 1; eventAttempt <= maxEventAttempts; eventAttempt += 1) {
+      if (signal?.aborted) {
+        relaySpan.end('cancelled');
+        return 'aborted';
+      }
       try {
-        await this.handler(event, handlerContext);
+        if (this.handler.length >= 3) {
+          await this.handler(event, handlerContext, signal);
+        } else {
+          await this.handler(event, handlerContext);
+        }
         eventSucceeded = true;
         break;
       } catch (err) {
+        if (signal?.aborted) {
+          relaySpan.end('cancelled');
+          return 'aborted';
+        }
         eventError = err;
         if (eventAttempt >= maxEventAttempts) {
           break;
         }
 
-        const delayMs = computeBackoffDelayMs(eventAttempt, this.eventRetry);
+        const delayMs = computeBackoffDelayMs(eventAttempt - 1, this.eventRetry);
         this.logger.warn(
           `horizon-listener: onEvent failed (attempt ${eventAttempt}/${maxEventAttempts}), retrying in ${delayMs}ms`,
           err,
         );
-        await this.sleep(delayMs);
+        try {
+          await this.sleep(delayMs, signal);
+        } catch (sleepErr) {
+          if (signal?.aborted) {
+            relaySpan.end('cancelled');
+            return 'aborted';
+          }
+          throw sleepErr;
+        }
       }
     }
 
@@ -757,6 +902,7 @@ export class HorizonListener {
   stop(): void {
     this.running = false;
     this.sleepAbortController?.abort();
+    this.runAbortController?.abort();
   }
 
   /**
