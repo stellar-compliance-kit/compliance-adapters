@@ -423,6 +423,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.16.4
+
       - name: Smoke-test --help (non-root user)
         # Verify the entrypoint works and the process runs as a non-root user
         run: |
@@ -433,3 +438,21 @@ jobs:
             exit 1
           fi
           echo "Container runs as uid $USER_ID (non-root) ✓"
+
+      - name: Smoke-test CronJob command (--help)
+        # Render the chart and run the CronJob command inside the built image.
+        # This catches broken paths such as the old dist/sync.js (issue #1304).
+        run: |
+          helm template sanctions-oracle charts/sanctions-oracle > rendered-chart.yaml
+          mapfile -t COMMAND < <(python3 - <<'PY'
+          import yaml
+
+          with open('rendered-chart.yaml') as f:
+              docs = [d for d in yaml.safe_load_all(f) if d]
+          cronjob = next(d for d in docs if d.get('kind') == 'CronJob')
+          container = cronjob['spec']['jobTemplate']['spec']['template']['spec']['containers'][0]
+          print('\n'.join(container['command']))
+          PY
+          )
+          docker run --rm --entrypoint "${COMMAND[0]}" compliance-adapters:ci \
+            "${COMMAND[@]:1}" --help

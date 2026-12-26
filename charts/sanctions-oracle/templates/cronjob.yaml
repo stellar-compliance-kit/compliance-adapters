@@ -52,7 +52,7 @@ spec:
                       name: {{ include "sanctions-oracle.secretName" . }}
                       key: SANCTIONS_ORACLE_REPORT_SIGNING_KEY
                       optional: true
-              command: ["node", "dist/sync.js"]
+              command: ["node", "sanctions-oracle/dist/sync.js"]
               args:
                 - --addresses
                 - /etc/sanctions-oracle/addresses.json
