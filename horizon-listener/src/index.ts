@@ -209,3 +209,16 @@ export {
  * ```
  */
 export { FileCursorStore, type CursorStore } from './cursorStore';
+
+export {
+  resolveLeaderElection,
+  type ListenerConfig,
+  type LeaderElectionConfig,
+  type ResolvedLeaderElectionConfig,
+} from './config';
+
+export {
+  HorizonEventSource,
+  type HorizonEventSourceOptions,
+  type HorizonRecord,
+} from './horizonEventSource';

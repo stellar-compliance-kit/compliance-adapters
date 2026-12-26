@@ -15,6 +15,8 @@ export interface HorizonRecord {
   created_at?: string;
   transaction_hash?: string;
   ledger_closed_at?: string;
+  /** Present when `include_failed=true` is requested; indicates whether the operation succeeded. */
+  transaction_successful?: boolean;
   [key: string]: unknown;
 }
 
@@ -35,6 +37,13 @@ export interface HorizonEventSourceOptions {
    * Pass `0` (or `Infinity`) to disable the timeout.
    */
   timeoutMs?: number;
+  /**
+   * When `false` (default), only successful operations are requested from
+   * Horizon (`include_failed=false`). Set to `true` to include failed
+   * operations; each emitted event will then carry a `successful` field
+   * indicating whether the operation succeeded on-chain.
+   */
+  includeFailed?: boolean;
 }
 
 /** Default per-request timeout applied when `timeoutMs` is not provided. */
@@ -66,7 +75,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  */
 export class HorizonEventSource implements EventSource {
   private readonly options: Required<
-    Pick<HorizonEventSourceOptions, 'horizonUrl' | 'endpoint' | 'limit' | 'timeoutMs'>
+    Pick<
+      HorizonEventSourceOptions,
+      'horizonUrl' | 'endpoint' | 'limit' | 'timeoutMs' | 'includeFailed'
+    >
   > &
     HorizonEventSourceOptions;
 
@@ -81,6 +93,7 @@ export class HorizonEventSource implements EventSource {
       endpoint: options.endpoint ?? 'operations',
       limit: options.limit ?? 10,
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      includeFailed: options.includeFailed ?? false,
     };
   }
 
@@ -124,7 +137,7 @@ export class HorizonEventSource implements EventSource {
     const params = new URLSearchParams({
       order: 'asc',
       limit: String(this.options.limit),
-      include_failed: 'true',
+      include_failed: String(this.options.includeFailed),
     });
     if (cursor) params.set('cursor', cursor);
     const url = `${this.collectionPath()}?${params.toString()}`;
@@ -218,7 +231,7 @@ export class HorizonEventSource implements EventSource {
           : typeof record.ledger_closed_at === 'string'
             ? record.ledger_closed_at
             : undefined;
-      return {
+      const event: RawContractEvent & { successful?: boolean } = {
         id,
         contractId: account,
         ledger,
@@ -227,6 +240,10 @@ export class HorizonEventSource implements EventSource {
         ...(txHash !== undefined ? { txHash } : {}),
         ...(ledgerClosedAt !== undefined ? { ledgerClosedAt } : {}),
       };
+      if (this.options.includeFailed) {
+        event.successful = record.transaction_successful !== false;
+      }
+      return event;
     });
 
     const nextCursor = events.length > 0 ? events[events.length - 1].id : (cursor ?? '');

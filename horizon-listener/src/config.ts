@@ -52,6 +52,46 @@ const DEFAULT_RETRY_INTERVAL_MS = 5_000;
  * Resolve leader election settings from config, applying defaults.
  * Returns `null` when leader election is not enabled, preserving the
  * single-replica behavior.
+ *
+ * Pass a resolved config to {@link RedisLeaderElector} to build an elector
+ * that gates event delivery behind the lock:
+ *
+ * @example
+ * ```ts
+ * import Redis from 'ioredis';
+ * import {
+ *   resolveLeaderElection,
+ *   RedisLeaderElector,
+ *   HorizonListener,
+ * } from '@compliance-adapters/horizon-listener';
+ *
+ * const leaderCfg = resolveLeaderElection({
+ *   leaderElection: {
+ *     enabled: true,
+ *     redisUrl: process.env.REDIS_URL,
+ *   },
+ * });
+ *
+ * if (leaderCfg) {
+ *   const elector = new RedisLeaderElector({
+ *     client: new Redis(leaderCfg.redisUrl),
+ *     lockKey: leaderCfg.lockKey,
+ *     lockTtlMs: leaderCfg.lockTtlMs,
+ *     retryIntervalMs: leaderCfg.retryIntervalMs,
+ *   });
+ *   await elector.start();
+ *
+ *   const listener = new HorizonListener({
+ *     eventSource,
+ *     onEvent: (event) => {
+ *       if (!elector.isLeader()) return; // followers hold their cursor
+ *       return downstream.send(event);
+ *     },
+ *   });
+ *
+ *   await listener.start();
+ * }
+ * ```
  */
 export function resolveLeaderElection(config: ListenerConfig): ResolvedLeaderElectionConfig | null {
   const leader = config.leaderElection;
