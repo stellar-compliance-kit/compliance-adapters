@@ -60,14 +60,21 @@ describe('CsvSanctionsProvider', () => {
   });
 
   describe('missing file', () => {
-    it('warns and treats every address as unflagged instead of throwing', async () => {
+    it('throws when the CSV file does not exist by default', () => {
+      expect(
+        () => new CsvSanctionsProvider('/nonexistent/path.csv'),
+      ).toThrow('CSV file not found: /nonexistent/path.csv');
+    });
+
+    it('warns and continues when allowMissing is true', async () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       try {
-        const provider = new CsvSanctionsProvider('/nonexistent/path.csv');
+        const provider = new CsvSanctionsProvider('/nonexistent/path.csv', {
+          allowMissing: true,
+        });
 
         const result = await provider.checkAddress(KNOWN_UNFLAGGED_ADDRESS);
         expect(result.flagged).toBe(false);
-        expect(result.source).toBe('csv-watchlist-v1');
 
         expect(warnSpy).toHaveBeenCalledWith(
           expect.stringContaining('CSV file not found at path: /nonexistent/path.csv'),

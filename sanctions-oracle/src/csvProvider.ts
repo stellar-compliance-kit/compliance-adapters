@@ -28,6 +28,12 @@ export interface CsvSanctionsProviderOptions {
   logger?: Logger;
 }
 
+  /**
+   * Allow a missing CSV file to produce a warning instead of throwing.
+   * Defaults to false.
+   */
+  allowMissing?: boolean;
+
 /**
  * Minimal RFC 4180 CSV parser: handles quoted fields (with embedded commas,
  * newlines and doubled-quote escapes), CRLF/LF line endings and a leading
@@ -109,18 +115,24 @@ export class CsvSanctionsProvider implements SanctionsProvider {
     options: CsvSanctionsProviderOptions = {},
   ) {
     this.logger = options.logger ?? consoleLogger;
-    this.loadCsv();
+    this.loadCsv(options.allowMissing ?? false);
   }
 
-  private loadCsv(): void {
-    try {
-      if (!fs.existsSync(this.csvPath)) {
-        this.logger.warn(
-          `sanctions-oracle: CSV file not found at path: ${this.csvPath}, no addresses will be flagged`,
+  private loadCsv(allowMissing = false): void {
+    if (!fs.existsSync(this.csvPath)) {
+      if (!allowMissing) {
+        throw new Error(
+          `sanctions-oracle: CSV file not found: ${this.csvPath}`,
         );
-        return;
       }
 
+      this.logger.warn(
+        `sanctions-oracle: CSV file not found at path: ${this.csvPath}, no addresses will be flagged`,
+      );
+      return;
+    }
+
+    try {
       const rows = parseCsv(fs.readFileSync(this.csvPath, 'utf-8'));
 
       // Treat the first row as data when it contains a valid Stellar address;
