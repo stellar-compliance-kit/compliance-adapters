@@ -187,10 +187,16 @@ class DefaultCounter<Phase extends string> implements Counter<Phase> {
  */
 export const DEFAULT_HISTOGRAM_BUCKETS = [5, 25, 100, 250, 500, 1000, 2500, 5000, 10000];
 
+interface HistogramSeries {
+  count: number;
+  sum: number;
+  bucketCounts: number[];
+}
+
 class DefaultHistogram<Phase extends string> implements Histogram<Phase> {
   private readonly buckets: number[];
-  // phase → raw observation list
-  private readonly observations = new Map<Phase, number[]>();
+  // phase → fixed-size bucket counters (no raw observation array in memory)
+  private readonly series = new Map<Phase, HistogramSeries>();
   private readonly maxSeries: number;
   private readonly warnOnce: () => void;
 
@@ -206,30 +212,37 @@ class DefaultHistogram<Phase extends string> implements Histogram<Phase> {
 
   observe(phase: Phase, durationMs: number): void {
     let target = phase;
-    if (!this.observations.has(target) && (target as string) !== OVERFLOW_LABEL) {
-      const realSize = this.observations.has(OVERFLOW_LABEL as Phase)
-        ? this.observations.size - 1
-        : this.observations.size;
+    if (!this.series.has(target) && (target as string) !== OVERFLOW_LABEL) {
+      const realSize = this.series.has(OVERFLOW_LABEL as Phase)
+        ? this.series.size - 1
+        : this.series.size;
       if (realSize >= this.maxSeries) {
         target = OVERFLOW_LABEL as Phase;
         this.warnOnce();
       }
     }
-    if (!this.observations.has(target)) {
-      this.observations.set(target, []);
+    let entry = this.series.get(target);
+    if (!entry) {
+      entry = { count: 0, sum: 0, bucketCounts: new Array(this.buckets.length).fill(0) };
+      this.series.set(target, entry);
     }
-    this.observations.get(target)!.push(durationMs);
+    entry.count += 1;
+    entry.sum += durationMs;
+    for (let i = 0; i < this.buckets.length; i += 1) {
+      if (durationMs <= this.buckets[i]) {
+        entry.bucketCounts[i] += 1;
+      }
+    }
   }
 
   snapshot(phase: Phase): { count: number; sum: number; buckets: Map<number | '+Inf', number> } {
-    const obs = this.observations.get(phase) ?? [];
-    const count = obs.length;
-    const sum = obs.reduce((acc, v) => acc + v, 0);
+    const entry = this.series.get(phase);
+    const count = entry?.count ?? 0;
+    const sum = entry?.sum ?? 0;
 
     const bucketMap = new Map<number | '+Inf', number>();
-    for (const bound of this.buckets) {
-      const cumulative = obs.filter((v) => v <= bound).length;
-      bucketMap.set(bound, cumulative);
+    for (let i = 0; i < this.buckets.length; i += 1) {
+      bucketMap.set(this.buckets[i], entry?.bucketCounts[i] ?? 0);
     }
     // +Inf bucket always equals total count (all observations are ≤ infinity)
     bucketMap.set('+Inf', count);
@@ -489,9 +502,7 @@ export class MetricsRegistry<Phase extends string> {
 
     // ── Histogram ────────────────────────────────────────────────────────────
     const histName = `${this.prefix}_duration_ms`;
-    lines.push(
-      `# HELP ${histName}_bucket ${escapeHelp('Histogram of phase durations in milliseconds')}`,
-    );
+    lines.push(`# HELP ${histName} ${escapeHelp('Histogram of phase durations in milliseconds')}`);
     lines.push(`# TYPE ${histName} histogram`);
 
     for (const phase of this.phases) {

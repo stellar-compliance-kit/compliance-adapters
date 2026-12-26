@@ -344,7 +344,10 @@ class NoopSpan implements Span {
  */
 export class DefaultTracer implements Tracer {
   private readonly options: Required<
-    Omit<TracingOptions, 'exporter' | 'onExportError' | 'serviceName' | 'sampleRate' | 'sampleRatio'>
+    Omit<
+      TracingOptions,
+      'exporter' | 'onExportError' | 'serviceName' | 'sampleRate' | 'sampleRatio'
+    >
   > & {
     exporter: SpanExporter | undefined;
     onExportError: ((error: unknown) => void) | undefined;
@@ -395,7 +398,11 @@ export class DefaultTracer implements Tracer {
 
     const traceId = parentContext?.traceId ?? randomHex(16);
     const ratio = this.options.sampleRatio;
-    if (parentContext?.sampled === undefined && ratio !== undefined && !isTraceSampled(traceId, ratio)) {
+    if (
+      parentContext?.sampled === undefined &&
+      ratio !== undefined &&
+      !isTraceSampled(traceId, ratio)
+    ) {
       return new NoopSpan();
     }
     const spanId = randomHex(8);
@@ -431,7 +438,7 @@ export class DefaultTracer implements Tracer {
       return undefined;
     }
     const traceState = normalizeTraceState(tracestate);
-    const sampled = parts[3] === '01';
+    const sampled = (Number.parseInt(parts[3], 16) & 0x01) === 1;
     return traceState
       ? { traceId: parts[1], spanId: parts[2], traceState, sampled }
       : { traceId: parts[1], spanId: parts[2], sampled };
@@ -628,7 +635,7 @@ class OtelTracerAdapter implements Tracer {
       return undefined;
     }
     const traceState = normalizeTraceState(tracestate);
-    const sampled = parts[3] === '01';
+    const sampled = (Number.parseInt(parts[3], 16) & 0x01) === 1;
     return traceState
       ? { traceId: parts[1], spanId: parts[2], traceState, sampled }
       : { traceId: parts[1], spanId: parts[2], sampled };

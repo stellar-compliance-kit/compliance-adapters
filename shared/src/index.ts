@@ -6,10 +6,7 @@
 import { StrKey } from '@stellar/stellar-sdk';
 
 export { combineExpositions } from './metrics';
-export {
-  createSemaphore,
-  SemaphoreTimeoutError,
-} from './semaphore';
+export { createSemaphore, SemaphoreTimeoutError } from './semaphore';
 export type { Semaphore, SemaphoreAcquireOptions } from './semaphore';
 
 /**
@@ -95,8 +92,7 @@ export function redactAddress(addr: unknown): string {
  * shapes so error handling stays consistent across packages.
  */
 export type Result<T, E = Error> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: E };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E };
 
 /** Construct a successful {@link Result}. */
 export function ok<T>(value: T): Result<T, never> {
@@ -109,12 +105,16 @@ export function err<E>(error: E): Result<never, E> {
 }
 
 /** Type guard narrowing a {@link Result} to its success variant. */
-export function isOk<T, E>(result: Result<T, E>): result is { readonly ok: true; readonly value: T } {
+export function isOk<T, E>(
+  result: Result<T, E>,
+): result is { readonly ok: true; readonly value: T } {
   return result.ok;
 }
 
 /** Type guard narrowing a {@link Result} to its failure variant. */
-export function isErr<T, E>(result: Result<T, E>): result is { readonly ok: false; readonly error: E } {
+export function isErr<T, E>(
+  result: Result<T, E>,
+): result is { readonly ok: false; readonly error: E } {
   return !result.ok;
 }
 
@@ -230,9 +230,10 @@ export async function resolveFederationAddress(
   }
 
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-    ? AbortSignal.timeout(timeoutMs)
-    : undefined;
+  const signal =
+    typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
 
   let toml: string;
   try {
@@ -275,7 +276,7 @@ export async function resolveFederationAddress(
     });
   }
 
-  const lookupUrl = new URL('/federation', serverBase);
+  const lookupUrl = new URL(serverBase.toString());
   lookupUrl.searchParams.set('type', 'name');
   lookupUrl.searchParams.set('q', normalized);
 
