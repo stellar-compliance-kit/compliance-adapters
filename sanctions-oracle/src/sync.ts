@@ -1597,8 +1597,9 @@ OPTIONS:
   --jitter <duration>         Add up to this much random delay to each scheduled interval
   --lock-file <path>          Scheduler lock file (default: per-user path in the OS temp dir;
                                also settable via SANCTIONS_ORACLE_SCHEDULER_LOCK)
-  --notify-webhook <url>      POST redacted sync results to a Slack-compatible webhook
-                               (or set SANCTIONS_ORACLE_NOTIFY_WEBHOOK)
+  --notify-webhook <url>      POST redacted sync results to a Slack-compatible webhook.
+                               Takes precedence over SANCTIONS_ORACLE_NOTIFY_WEBHOOK,
+                               which is used when the flag is not passed
   --cache-ttl <ms>            Time-to-live for cached provider results, in milliseconds
                                (default: 3600000, i.e. one hour)
   --no-cache                  Disable the provider-result cache; every run re-fetches
@@ -1654,7 +1655,9 @@ async function runCliOnce(argv?: string[]): Promise<void> {
   const args = parseArgs(processArgv);
   // --json reserves stdout for the single JSON SyncResult.
   const logger = args.json ? stderrLogger : consoleLogger;
-  const webhookUrl = process.env.SANCTIONS_ORACLE_NOTIFY_WEBHOOK ?? args.notifyWebhookUrl;
+  // An explicit CLI flag takes precedence over the environment variable so a
+  // command can safely override the configured destination.
+  const webhookUrl = args.notifyWebhookUrl ?? process.env.SANCTIONS_ORACLE_NOTIFY_WEBHOOK;
   const notifier = webhookUrl ? new WebhookNotifier(webhookUrl) : undefined;
 
   if (args.help) {
