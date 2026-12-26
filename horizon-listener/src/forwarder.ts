@@ -20,7 +20,13 @@ const MESSAGE_SCHEMA_VERSION = 1;
  * `event_relay` span; sinks that don't trace simply ignore it.
  */
 export interface EventForwarder {
-  send(event: RawContractEvent, context?: TracingContext): Promise<void>;
+  send(event: RawContractEvent, context?: TracingContext, signal?: AbortSignal): Promise<void>;
+  /** Optional batch delivery method used when forwarding an entire page at once. */
+  sendBatch?(
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ): Promise<void>;
   /** Flush buffered events / release resources. Optional for simple sinks. */
   stop?(): Promise<void>;
 }

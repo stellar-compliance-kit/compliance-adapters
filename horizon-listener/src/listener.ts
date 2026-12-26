@@ -41,7 +41,23 @@ export interface HorizonListenerOptions {
    * `HttpWebhookSender` can nest their delivery spans under it:
    * `send(event, context)`. Handlers that ignore it keep working unchanged.
    */
-  onEvent: (event: RawContractEvent, context?: TracingContext) => Promise<void> | void;
+  onEvent: (
+    event: RawContractEvent,
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
+  /**
+   * Optional batch handler invoked once per non-empty page instead of calling
+   * `onEvent` one event at a time. Allows batched sinks (e.g.
+   * `HttpWebhookSender` with `batchSize > 1`) to deliver an entire page in a
+   * single request even at the default `concurrency: 1`, while keeping the
+   * guarantee that the cursor advances only after delivery succeeds.
+   */
+  onBatch?: (
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
   onEventFailure?: (event: RawContractEvent, error: unknown) => void | Promise<void>;
   /** Retry failed event handlers. `maxRetries` is the maximum number of attempts. */
   eventRetry?: { maxRetries?: number; jitter?: boolean; baseMs?: number; maxMs?: number };
@@ -209,6 +225,12 @@ export class HorizonListener {
   private readonly onEvent: (
     event: RawContractEvent,
     context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
+  private readonly onBatch?: (
+    events: RawContractEvent[],
+    context?: TracingContext,
+    signal?: AbortSignal,
   ) => Promise<void> | void;
   private readonly onEventFailure?: (
     event: RawContractEvent,
@@ -226,7 +248,11 @@ export class HorizonListener {
   private readonly concurrency: number;
   private readonly orderingKey: 'contract' | 'none';
   private readonly onGap: 'fail' | 'skipToOldest';
-  private handler: (event: RawContractEvent, context?: TracingContext) => Promise<void> | void;
+  private handler: (
+    event: RawContractEvent,
+    context?: TracingContext,
+    signal?: AbortSignal,
+  ) => Promise<void> | void;
 
   private cursor: string | undefined;
   private running = false;
@@ -234,10 +260,12 @@ export class HorizonListener {
   private attempt = 0;
   private backfilling = false;
   private sleepAbortController: AbortController | undefined;
+  private runAbortController: AbortController | undefined;
 
   constructor(options: HorizonListenerOptions) {
     this.eventSource = options.eventSource;
     this.onEvent = options.onEvent;
+    this.onBatch = options.onBatch;
     this.onEventFailure = options.onEventFailure;
     this.eventRetry = options.eventRetry;
     this.pollIntervalMs = options.pollIntervalMs ?? 5000;
@@ -388,15 +416,17 @@ export class HorizonListener {
   private async run(): Promise<void> {
     this.running = true;
     this.attempt = 0;
+    this.runAbortController = new AbortController();
 
-    if (this.cursorStore) {
-      const stored = await this.cursorStore.load();
-      if (stored != null) {
-        this.cursor = stored;
-        this.backfilling = false;
-        this.logger.info('horizon-listener: resumed from stored cursor', stored);
+    try {
+      if (this.cursorStore) {
+        const stored = await this.cursorStore.load();
+        if (stored != null) {
+          this.cursor = stored;
+          this.backfilling = false;
+          this.logger.info('horizon-listener: resumed from stored cursor', stored);
+        }
       }
-    }
 
     while (this.running) {
       // ── rpc_poll span ────────────────────────────────────────────────────
@@ -495,6 +525,10 @@ export class HorizonListener {
       const relayContext = { traceId: pollSpan.traceId, spanId: pollSpan.spanId };
       const pageOutcome = await this.processPage(response.events, relayContext);
 
+      if (pageOutcome === 'aborted') {
+        break;
+      }
+
       if (pageOutcome === 'retry') {
         // A failure handler threw and the caller wants to retry rather than
         // drop the event: keep the cursor on the current page and back off.
@@ -581,6 +615,9 @@ export class HorizonListener {
         this.sleepAbortController = undefined;
       }
     }
+    } finally {
+      this.runAbortController = undefined;
+    }
   }
 
   // Determines the ledger position represented by a getEvents response.
@@ -603,11 +640,16 @@ export class HorizonListener {
   private async processPage(
     events: RawContractEvent[],
     relayContext: TracingContext,
-  ): Promise<'ok' | 'retry'> {
+  ): Promise<'ok' | 'retry' | 'aborted'> {
+    if (this.onBatch && this.handler === this.onEvent && events.length > 0) {
+      return this.processBatch(events, relayContext);
+    }
+
     if (this.concurrency <= 1) {
       for (const event of events) {
-        if ((await this.processEvent(event, relayContext)) === 'retry') {
-          return 'retry';
+        const outcome = await this.processEvent(event, relayContext);
+        if (outcome !== 'ok') {
+          return outcome;
         }
       }
       return 'ok';
@@ -622,26 +664,108 @@ export class HorizonListener {
     });
 
     const queue = [...lanes.values()];
-    let retry = false;
+    let outcome: 'ok' | 'retry' | 'aborted' = 'ok';
     const worker = async (): Promise<void> => {
       for (let lane = queue.shift(); lane; lane = queue.shift()) {
         for (const event of lane) {
-          if (retry) return;
-          if ((await this.processEvent(event, relayContext)) === 'retry') {
-            retry = true;
+          if (outcome !== 'ok') return;
+          const res = await this.processEvent(event, relayContext);
+          if (res !== 'ok') {
+            outcome = res;
             return;
           }
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.concurrency, queue.length) }, worker));
-    return retry ? 'retry' : 'ok';
+    return outcome;
+  }
+
+  private async processBatch(
+    events: RawContractEvent[],
+    relayContext: TracingContext,
+  ): Promise<'ok' | 'retry' | 'aborted'> {
+    const relayStart = Date.now();
+    const relaySpan = this.tracer.startSpan('event_relay', relayContext);
+    relaySpan.setAttribute('event.batch_size', events.length);
+    const handlerContext: TracingContext = { traceId: relaySpan.traceId, spanId: relaySpan.spanId };
+    const signal = this.runAbortController?.signal;
+
+    const maxEventAttempts = this.eventRetry ? Math.max(1, this.eventRetry.maxRetries ?? 3) : 1;
+    let batchError: unknown;
+    let batchSucceeded = false;
+
+    for (let eventAttempt = 1; eventAttempt <= maxEventAttempts; eventAttempt += 1) {
+      if (signal?.aborted) {
+        relaySpan.end('cancelled');
+        return 'aborted';
+      }
+      try {
+        await this.onBatch!(events, handlerContext, signal);
+        batchSucceeded = true;
+        break;
+      } catch (err) {
+        if (signal?.aborted) {
+          relaySpan.end('cancelled');
+          return 'aborted';
+        }
+        batchError = err;
+        if (eventAttempt >= maxEventAttempts) {
+          break;
+        }
+        const delayMs = computeBackoffDelayMs(eventAttempt - 1, this.eventRetry);
+        this.logger.warn(
+          `horizon-listener: onBatch failed (attempt ${eventAttempt}/${maxEventAttempts}), retrying in ${delayMs}ms`,
+          err,
+        );
+        try {
+          await this.sleep(delayMs, signal);
+        } catch (sleepErr) {
+          if (signal?.aborted) {
+            relaySpan.end('cancelled');
+            return 'aborted';
+          }
+          throw sleepErr;
+        }
+      }
+    }
+
+    if (batchSucceeded) {
+      const relayDuration = Date.now() - relayStart;
+      this.metrics.counter.inc('event_relay', 'success');
+      this.metrics.histogram.observe('event_relay', relayDuration);
+      relaySpan.end('ok');
+      return 'ok';
+    }
+
+    const relayDuration = Date.now() - relayStart;
+    this.logger.error('horizon-listener: onBatch handler threw', batchError);
+    this.metrics.counter.inc('event_relay', 'failure');
+    this.metrics.histogram.observe('event_relay', relayDuration);
+    relaySpan.end(
+      'error',
+      batchError instanceof Error ? batchError : new Error(String(batchError)),
+    );
+    if (this.onEventFailure) {
+      for (const event of events) {
+        try {
+          await this.onEventFailure(event, batchError);
+        } catch (failureErr) {
+          this.logger.error('horizon-listener: onEventFailure handler threw', failureErr);
+          if (!this.continueOnFailureHandlerError) {
+            return 'retry';
+          }
+          this.metrics.counter.inc('event_relay', 'failure_handler_error');
+        }
+      }
+    }
+    return 'ok';
   }
 
   private async processEvent(
     event: RawContractEvent,
     relayContext: TracingContext,
-  ): Promise<'ok' | 'retry'> {
+  ): Promise<'ok' | 'retry' | 'aborted'> {
     const relayStart = Date.now();
     // ── event_relay span ───────────────────────────────────────────────
     // Parent is the poll span so spans form a coherent tree:
@@ -657,6 +781,7 @@ export class HorizonListener {
     // their spans (rpc_poll → event_relay → webhook) instead of starting a
     // fresh root trace per delivery.
     const handlerContext: TracingContext = { traceId: relaySpan.traceId, spanId: relaySpan.spanId };
+    const signal = this.runAbortController?.signal;
 
     this.logger.info('horizon-listener: received contract event', event);
     const maxEventAttempts = this.eventRetry ? Math.max(1, this.eventRetry.maxRetries ?? 3) : 1;
@@ -664,22 +789,42 @@ export class HorizonListener {
     let eventSucceeded = false;
 
     for (let eventAttempt = 1; eventAttempt <= maxEventAttempts; eventAttempt += 1) {
+      if (signal?.aborted) {
+        relaySpan.end('cancelled');
+        return 'aborted';
+      }
       try {
-        await this.handler(event, handlerContext);
+        if (this.handler.length >= 3) {
+          await this.handler(event, handlerContext, signal);
+        } else {
+          await this.handler(event, handlerContext);
+        }
         eventSucceeded = true;
         break;
       } catch (err) {
+        if (signal?.aborted) {
+          relaySpan.end('cancelled');
+          return 'aborted';
+        }
         eventError = err;
         if (eventAttempt >= maxEventAttempts) {
           break;
         }
 
-        const delayMs = computeBackoffDelayMs(eventAttempt, this.eventRetry);
+        const delayMs = computeBackoffDelayMs(eventAttempt - 1, this.eventRetry);
         this.logger.warn(
           `horizon-listener: onEvent failed (attempt ${eventAttempt}/${maxEventAttempts}), retrying in ${delayMs}ms`,
           err,
         );
-        await this.sleep(delayMs);
+        try {
+          await this.sleep(delayMs, signal);
+        } catch (sleepErr) {
+          if (signal?.aborted) {
+            relaySpan.end('cancelled');
+            return 'aborted';
+          }
+          throw sleepErr;
+        }
       }
     }
 
@@ -725,6 +870,7 @@ export class HorizonListener {
   stop(): void {
     this.running = false;
     this.sleepAbortController?.abort();
+    this.runAbortController?.abort();
   }
 
   /**

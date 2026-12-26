@@ -63,11 +63,21 @@ export interface ForwarderOptions {
 /** Wires an RPC event source to any pluggable {@link EventForwarder}. */
 export function createForwarder(options: ForwarderOptions): HorizonListener {
   const eventSource = new RpcEventSource(options.eventSource);
+  const useBatch =
+    typeof options.forwarder.sendBatch === 'function' &&
+    (!(options.forwarder instanceof HttpWebhookSender) || options.forwarder.isBatching);
   return new HorizonListener({
     ...options.listenerOptions,
     eventSource,
-    onEvent: async (event, context) => {
-      await options.forwarder.send(event, context);
+    onEvent: async (event, context, signal) => {
+      await options.forwarder.send(event, context, signal);
     },
+    ...(useBatch
+      ? {
+          onBatch: async (events, context, signal) => {
+            await options.forwarder.sendBatch!(events, context, signal);
+          },
+        }
+      : {}),
   });
 }
