@@ -13,6 +13,8 @@ import {
   runCli,
   syncSanctionsToDenylist,
   DenylistWriter,
+  SyncNotifier,
+  SyncNotificationPayload,
 } from '../src/sync';
 import type { SanctionsProvider } from '../src/SanctionsProvider';
 
@@ -64,6 +66,34 @@ describe('large sync approval threshold', () => {
     expect(result.approvalRequired).toBeUndefined();
     expect(result.written).toEqual([address]);
     expect(writer.addToDenylist).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies with approval_required status when the threshold is exceeded', async () => {
+    const addresses = Array.from({ length: 12 }, () => Keypair.random().publicKey());
+    const provider: SanctionsProvider = {
+      checkAddress: jest.fn(async () => ({ flagged: true, source: 'ofac-sdn' })),
+    };
+    const writer = makeWriter();
+    const notify = jest.fn(async (_payload: SyncNotificationPayload) => undefined);
+    const notifier: SyncNotifier = { notify };
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses,
+      writer,
+      maxAutoWrites: 5,
+      notifier,
+    });
+
+    expect(result.approvalRequired).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const payload = notify.mock.calls[0][0];
+    expect(payload.status).toBe('approval_required');
+    expect(payload.approvalRequired).toBe(true);
+    expect(payload.approvalRequiredCount).toBe(12);
+    expect(payload.approvalThreshold).toBe(5);
+    expect(payload.added).toEqual([]);
+    expect(writer.addToDenylist).not.toHaveBeenCalled();
   });
 
   it('exits with the dedicated approval code from the CLI', async () => {

@@ -111,6 +111,7 @@ export {
   stroopsToXlm,
   EXIT_CODE_DEADLINE_EXCEEDED,
   EXIT_CODE_APPROVAL_REQUIRED,
+  EXIT_CODE_PARTIAL_FAILURE,
   ReviewAddress,
   RemovalReviewEntry,
   FeeEstimate,

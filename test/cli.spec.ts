@@ -246,6 +246,36 @@ describe('compliance-adapters CLI wrapper (bin/compliance-adapters.js)', () => {
       expect(code).toBe(1);
       expect(stderr).toContain('Missing required flags for live sync');
     });
+
+    it('documents the partial-failure exit code in --help (#1272)', () => {
+      const output = run(['sync-sanctions', '--help']);
+      expect(output).toMatch(/exit code/i);
+      expect(output).toContain('2');
+    });
+
+    it('exits with the partial-failure code when denylist writes fail (#1272)', () => {
+      // Point the live sync at an unreachable RPC endpoint so every denylist
+      // write fails; the run must not report success to cron/Helm.
+      const { stdout, stderr, code } = runWithError([
+        'sync-sanctions',
+        '--addresses',
+        FIXTURE_ADDRESSES,
+        '--contract-id',
+        'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABH4M',
+        '--rpc-url',
+        'http://127.0.0.1:1',
+        '--network-passphrase',
+        'Test SDF Network ; September 2015',
+        '--secret-key',
+        'test-secret-key',
+      ]);
+      expect(code).toBe(2);
+      const result = parseTrailingJson(stdout);
+      const failed = (result.failed as unknown[] | undefined) ?? [];
+      const failedRemovals = (result.failedRemovals as unknown[] | undefined) ?? [];
+      expect(failed.length + failedRemovals.length).toBeGreaterThan(0);
+      expect(stderr + stdout).toMatch(/fail/i);
+    });
   });
 
   describe('listen command dispatch', () => {

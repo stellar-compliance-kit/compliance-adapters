@@ -50,4 +50,85 @@ describe('webhook notifications', () => {
       }),
     ).rejects.toThrow('500');
   });
+
+  it('reports partial syncs with failed counts and deadline fields', async () => {
+    const fetchImpl = jest.fn<Promise<Response>, [string, RequestInit]>().mockResolvedValue({
+      ok: true,
+      status: 200,
+    } as Response);
+    const notifier = new WebhookNotifier('https://hooks.example.test/sync', {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await notifier.notify({
+      status: 'partial',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      checked: 3,
+      added: [redactAddress(address)],
+      failed: [redactAddress(address)],
+      invalid: 0,
+      removed: 0,
+      deadlineExceeded: true,
+      failedRemovals: 2,
+    });
+    const body = JSON.parse((fetchImpl.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.text.toLowerCase()).toContain('partial');
+    expect(body.text).toContain('1');
+    expect(body.text).toContain('2');
+    expect(body.deadlineExceeded).toBe(true);
+    expect(body.failedRemovals).toBe(2);
+    expect(JSON.stringify(body)).not.toContain(address);
+  });
+
+  it('reports approval_required syncs stating nothing was written', async () => {
+    const fetchImpl = jest.fn<Promise<Response>, [string, RequestInit]>().mockResolvedValue({
+      ok: true,
+      status: 200,
+    } as Response);
+    const notifier = new WebhookNotifier('https://hooks.example.test/sync', {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await notifier.notify({
+      status: 'approval_required',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      checked: 1,
+      added: [redactAddress(address)],
+      failed: [],
+      invalid: 0,
+      removed: 0,
+      approvalRequired: true,
+      approvalRequiredCount: 1,
+      approvalThreshold: 1,
+    });
+    const body = JSON.parse((fetchImpl.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.text.toLowerCase()).toContain('approval');
+    expect(body.text.toLowerCase()).toContain('nothing was written');
+    expect(body.approvalRequired).toBe(true);
+    expect(body.approvalRequiredCount).toBe(1);
+    expect(body.approvalThreshold).toBe(1);
+    expect(JSON.stringify(body)).not.toContain(address);
+  });
+
+  it('keeps success message unchanged when deadline was not exceeded', async () => {
+    const fetchImpl = jest.fn<Promise<Response>, [string, RequestInit]>().mockResolvedValue({
+      ok: true,
+      status: 200,
+    } as Response);
+    const notifier = new WebhookNotifier('https://hooks.example.test/sync', {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await notifier.notify({
+      status: 'success',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      checked: 1,
+      added: [redactAddress(address)],
+      failed: [],
+      invalid: 0,
+      removed: 0,
+      deadlineExceeded: false,
+    });
+    const body = JSON.parse((fetchImpl.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.text.toLowerCase()).toContain('success');
+    expect(body.deadlineExceeded).toBe(false);
+    expect(JSON.stringify(body)).not.toContain(address);
+  });
 });

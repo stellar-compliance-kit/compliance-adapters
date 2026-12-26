@@ -1148,6 +1148,124 @@ describe('runCli', () => {
 
     fs.unlinkSync(addressesFile);
   });
+
+  it('issue #1272: exits with the partial-failure code when a denylist write fails', async () => {
+    const addressesFile = '/tmp/test-addresses-partial-failure.json';
+    const firstFlaggedAddress = FLAGGED_ADDRESS;
+    const secondFlaggedAddress = Object.keys(MOCK_FLAGGED_ADDRESSES)[1];
+    fs.writeFileSync(addressesFile, JSON.stringify([firstFlaggedAddress, secondFlaggedAddress]));
+
+    const writer = makeFakeWriter();
+    writer.addToDenylist = jest.fn().mockImplementation((addr: string) => {
+      if (addr === firstFlaggedAddress) {
+        return Promise.resolve({ hash: 'success' });
+      }
+      return Promise.reject(new Error('Second write failed'));
+    });
+
+    await runCli(['--addresses', addressesFile], { writer });
+
+    expect(process.exitCode).toBe(EXIT_CODE_PARTIAL_FAILURE);
+    expect(process.exitCode).not.toBe(0);
+
+    fs.unlinkSync(addressesFile);
+  });
+
+  it('issue #1272: exits with the partial-failure code when a removal fails', async () => {
+    const addressesFile = '/tmp/test-addresses-partial-removal.json';
+    fs.writeFileSync(addressesFile, JSON.stringify([CLEAN_ADDRESS]));
+
+    const writer = {
+      ...makeFakeWriter(),
+      removeFromDenylist: jest.fn().mockRejectedValue(new Error('Removal failed')),
+    };
+
+    await runCli(['--addresses', addressesFile, '--reconcile'], {
+      writer,
+      currentDenylist: [CLEAN_ADDRESS],
+    });
+
+    expect(process.exitCode).toBe(EXIT_CODE_PARTIAL_FAILURE);
+
+    fs.unlinkSync(addressesFile);
+  });
+});
+
+describe('issue #1271: sync notifications report partial failures accurately', () => {
+  function makeFakeNotifier(): SyncNotifier & { notify: jest.Mock } {
+    return {
+      notify: jest.fn().mockResolvedValue(undefined),
+    };
+  }
+
+  it('notifies with status "partial" when some writes fail', async () => {
+    const provider = new MockSanctionsProvider();
+    const notifier = makeFakeNotifier();
+    const firstFlaggedAddress = FLAGGED_ADDRESS;
+    const secondFlaggedAddress = Object.keys(MOCK_FLAGGED_ADDRESSES)[1];
+
+    const writer = makeFakeWriter();
+    writer.addToDenylist = jest.fn().mockImplementation((addr: string) => {
+      if (addr === firstFlaggedAddress) {
+        return Promise.resolve({ hash: 'success' });
+      }
+      return Promise.reject(new Error('Second write failed'));
+    });
+
+    await syncSanctionsToDenylist({
+      provider,
+      addresses: [firstFlaggedAddress, secondFlaggedAddress],
+      writer,
+      dryRun: false,
+      notifier,
+    });
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    const payload = notifier.notify.mock.calls[0][0];
+    expect(payload.status).toBe('partial');
+    expect(payload.failed).toContain(secondFlaggedAddress);
+    expect(payload.deadlineExceeded).toBe(false);
+  });
+
+  it('notifies with status "partial" when the deadline is exceeded', async () => {
+    const provider = new MockSanctionsProvider();
+    const notifier = makeFakeNotifier();
+    const writer = makeFakeWriter();
+
+    await syncSanctionsToDenylist({
+      provider,
+      addresses: [FLAGGED_ADDRESS, CLEAN_ADDRESS],
+      writer,
+      dryRun: false,
+      notifier,
+      deadlineMs: 0,
+    });
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    const payload = notifier.notify.mock.calls[0][0];
+    expect(payload.status).toBe('partial');
+    expect(payload.deadlineExceeded).toBe(true);
+  });
+
+  it('notifies with status "success" for a fully successful run', async () => {
+    const provider = new MockSanctionsProvider();
+    const notifier = makeFakeNotifier();
+    const writer = makeFakeWriter();
+
+    await syncSanctionsToDenylist({
+      provider,
+      addresses: [FLAGGED_ADDRESS, CLEAN_ADDRESS],
+      writer,
+      dryRun: false,
+      notifier,
+    });
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    const payload = notifier.notify.mock.calls[0][0];
+    expect(payload.status).toBe('success');
+    expect(payload.deadlineExceeded).toBe(false);
+    expect(payload.failed).toEqual([]);
+  });
 });
 
 describe('parseArgs reconcile flags', () => {

@@ -236,6 +236,22 @@ to an incoming webhook or any JSON webhook endpoint. Addresses are redacted
 addresses are never sent. Notification failures are logged but never break a
 sync.
 
+The payload's `status` field reflects the actual outcome of the run rather
+than always reporting success:
+
+| `status` | Meaning |
+|---|---|
+| `success` | Every check and write completed with no failures. |
+| `partial` | The run finished, but at least one address failed (`failed` or `failedRemovals` is non-empty) or the deadline was exceeded. |
+| `approval_required` | Manual approval is required and nothing was written (e.g. the run stopped for approval before any denylist write). |
+| `error` | The sync threw before completing. |
+
+The payload also carries `deadlineExceeded` (boolean), `approvalRequired`
+(boolean) and `failedRemovals` (redacted addresses whose removal transaction
+failed), so consumers can distinguish a clean run from one that needs
+attention. The message `text` matches the status (e.g. "sync partial" or
+"sync requires approval") instead of always saying "sync complete".
+
 ```ts
 import { syncSanctionsToDenylist, WebhookNotifier } from 'sanctions-oracle';
 
@@ -1058,3 +1074,21 @@ Set `feeSource` (a `Keypair` or `Signer`) on the writer, or `SANCTIONS_ORACLE_FE
 ## Max duration
 
 `SyncOptions.maxDurationMs` / `--max-duration <ms>` sets a hard deadline. When it elapses no new checks start, in-flight checks finish, flagged addresses are written and checkpointed, and the result reports `deadlineExceeded: true` plus `unprocessed`. The CLI then exits with code **3** (`EXIT_CODE_DEADLINE_EXCEEDED`).
+
+## CLI exit codes
+
+The `sanctions-sync` CLI exits with a non-zero code whenever a run needs
+attention, so cron jobs and the Helm CronJob (see
+[`charts/sanctions-oracle`](../charts/sanctions-oracle)) treat it as a failure:
+
+| Code | Constant | Meaning |
+|---|---|---|
+| `0` | — | Success: every check and write completed. |
+| `1` | — | Unexpected error (invalid arguments, unreachable RPC, etc.). |
+| `2` | `EXIT_CODE_APPROVAL_REQUIRED` | Manual approval is required and nothing was written. |
+| `3` | `EXIT_CODE_DEADLINE_EXCEEDED` | The `--max-duration` deadline elapsed before all addresses were processed. |
+| `4` | `EXIT_CODE_PARTIAL_FAILURE` | The run completed but `failed` or `failedRemovals` contains entries (some denylist writes or removals failed). |
+
+The codes are listed in `--help` output. A partial failure (exit code **4**)
+is reported as a non-zero failure by cron and the Helm CronJob, so a run with
+failed denylist writes is no longer treated as successful.

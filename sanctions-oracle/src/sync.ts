@@ -485,6 +485,8 @@ export interface RemovalReviewEntry {
 export const EXIT_CODE_DEADLINE_EXCEEDED = 3;
 /** CLI exit code used when a run is paused for manual approval of a large sync. */
 export const EXIT_CODE_APPROVAL_REQUIRED = 4;
+/** CLI exit code used when a run completed but some denylist writes failed. */
+export const EXIT_CODE_PARTIAL_FAILURE = 5;
 
 /**
  * A single address whose provider check failed on every retry attempt,
@@ -1114,14 +1116,38 @@ export async function syncSanctionsToDenylist(options: SyncOptions): Promise<Syn
   const timestamp = new Date().toISOString();
   try {
     const result = await syncSanctionsToDenylistInner(options);
+    const failedRemovals = result.failedRemovals ?? [];
+    const hasPartialFailure =
+      result.failed.length > 0 || failedRemovals.length > 0 || result.deadlineExceeded === true;
+    const status: 'success' | 'partial' | 'approval_required' = result.approvalRequired
+      ? 'approval_required'
+      : hasPartialFailure
+        ? 'partial'
+        : 'success';
     await notify({
-      status: 'success',
+      status,
       timestamp,
       checked: result.checked,
       added: redactAddresses(result.written),
       failed: redactAddresses(result.failed),
       invalid: result.invalid.length,
       removed: result.removed?.length ?? 0,
+      deadlineExceeded: result.deadlineExceeded === true,
+      approvalRequired: result.approvalRequired === true,
+      ...(result.approvalRequiredCount !== undefined
+        ? { approvalRequiredCount: result.approvalRequiredCount }
+        : {}),
+      ...(result.approvalThreshold !== undefined
+        ? { approvalThreshold: result.approvalThreshold }
+        : {}),
+      ...(failedRemovals.length > 0
+        ? {
+            failedRemovals: failedRemovals.map(({ address, error }) => ({
+              address: redactAddresses([address])[0],
+              error,
+            })),
+          }
+        : {}),
     });
     return result;
   } catch (error) {
@@ -1669,6 +1695,9 @@ OPTIONS:
                                entries are reported in removalReviewQueue for manual review
   --approval-threshold <n>     Pause a live sync needing more than n writes; no writes are
                                submitted and the process exits with code 4
+                               (EXIT_CODE_APPROVAL_REQUIRED). A run that completes but has
+                               failed denylist writes exits with code 5
+                               (EXIT_CODE_PARTIAL_FAILURE)
   --dry-run                   Preview output without writing to the contract
   --plan                      Print a diff of planned adds/removes with their source
                                lists and write nothing (implies --dry-run). With
@@ -2020,6 +2049,11 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     process.exitCode = EXIT_CODE_APPROVAL_REQUIRED;
   } else if (result.deadlineExceeded) {
     process.exitCode = EXIT_CODE_DEADLINE_EXCEEDED;
+  } else if (result.failed.length > 0 || (result.failedRemovals?.length ?? 0) > 0) {
+    logger.error(
+      `sanctions-oracle: ${result.failed.length} address check/write failure(s) and ${result.failedRemovals?.length ?? 0} removal failure(s)`,
+    );
+    process.exitCode = EXIT_CODE_PARTIAL_FAILURE;
   }
 }
 

@@ -15,8 +15,8 @@ export function redactAddresses(addresses: readonly string[]): string[] {
 }
 
 export interface SyncNotification {
-  /** Whether the run completed or threw before producing a report. */
-  status: 'success' | 'failure';
+  /** Outcome of the run: clean success, partial write failures, thrown error, or awaiting approval. */
+  status: 'success' | 'partial' | 'failure' | 'approval_required';
   timestamp: string;
   checked: number;
   added: string[];
@@ -25,10 +25,41 @@ export interface SyncNotification {
   removed: number;
   /** Present only for a run that threw. */
   error?: string;
+  /** True when the run hit its deadline before finishing all work. */
+  deadlineExceeded?: boolean;
+  /** True when the run stopped because manual approval is required. */
+  approvalRequired?: boolean;
+  /** Number of entries awaiting manual approval. */
+  approvalRequiredCount?: number;
+  /** Threshold above which manual approval is required. */
+  approvalThreshold?: number;
+  /** Redacted addresses whose removal failed. */
+  failedRemovals?: string[];
 }
 
 export interface SyncNotifier {
   notify(notification: SyncNotification): void | Promise<void>;
+}
+
+/** Build the human-readable message for a notification, matching its outcome. */
+export function formatNotificationText(notification: SyncNotification): string {
+  switch (notification.status) {
+    case 'success':
+      return `sanctions-oracle sync complete: ${notification.checked} checked, ${notification.added.length} added, ${notification.failed.length} failed, ${notification.removed} removed. Addresses: ${notification.added.join(', ') || 'none'}`;
+    case 'partial': {
+      const failedRemovals = notification.failedRemovals?.length ?? 0;
+      const deadline = notification.deadlineExceeded ? 'yes' : 'no';
+      return `sanctions-oracle sync partially complete: ${notification.checked} checked, ${notification.added.length} added, ${notification.failed.length} failed, ${notification.removed} removed, ${failedRemovals} failed removals. Deadline exceeded: ${deadline}.`;
+    }
+    case 'approval_required': {
+      const count = notification.approvalRequiredCount ?? 0;
+      const threshold = notification.approvalThreshold;
+      const thresholdText = threshold === undefined ? 'unknown' : String(threshold);
+      return `sanctions-oracle sync requires manual approval: ${count} entries awaiting approval (threshold ${thresholdText}). Nothing was written.`;
+    }
+    case 'failure':
+      return `sanctions-oracle sync failed: ${notification.error ?? 'unknown error'}`;
+  }
 }
 
 export interface WebhookNotifierOptions {
@@ -50,10 +81,7 @@ export class WebhookNotifier implements SyncNotifier {
 
   async notify(notification: SyncNotification): Promise<void> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    const text =
-      notification.status === 'success'
-        ? `sanctions-oracle sync complete: ${notification.checked} checked, ${notification.added.length} added, ${notification.failed.length} failed, ${notification.removed} removed. Addresses: ${notification.added.join(', ') || 'none'}`
-        : `sanctions-oracle sync failed: ${notification.error ?? 'unknown error'}`;
+    const text = formatNotificationText(notification);
     const response = await fetchImpl(this.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...this.options.headers },
