@@ -33,7 +33,7 @@
         },
         "topic": {
           "type": "array",
-          "description": "Ordered list of topic segments (typically base64-encoded XDR values).",
+          "description": "Ordered list of topic segments. By default each item is a base64-encoded XDR ScVal string; with `decode: 'native'` each item is the JSON-safe native form (non-string values are JSON-encoded).",
           "items": {
             "type": "string"
           }

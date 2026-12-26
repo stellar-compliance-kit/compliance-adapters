@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { rpc } from '@stellar/stellar-sdk';
+import { rpc, xdr } from '@stellar/stellar-sdk';
 import { type EventDecodeMode, decodeScValToJson, decodeTopicToString } from './decode';
 import { type AnyMetricsRegistry, NoopMetricsRegistry } from './metrics';
 
@@ -122,9 +122,10 @@ export interface RawContractEvent {
   id: string;
 
   /**
-   * The `C…` StrKey-encoded Soroban contract address that emitted the event.
-   * Useful for routing events to the correct handler when a single listener
-   * subscribes to multiple contracts.
+   * The `C…` StrKey-encoded Soroban contract address that emitted the event,
+   * always as a string (the SDK's `Contract` object is converted via
+   * `contractId()`). Useful for routing events to the correct handler when a
+   * single listener subscribes to multiple contracts.
    */
   contractId: string;
 
@@ -245,11 +246,12 @@ export interface RpcEventSourceOptions {
    */
   timeoutMs?: number;
   /**
-   * 'none' (default): topics are `String()`-ed and `value` is the raw SDK
-   * ScVal. 'native': `scValToNative` is applied to topics and value, encoded
-   * JSON-safely (bigint as decimal string, bytes as hex), so consumers and
-   * webhook receivers don't need stellar-sdk. Non-string topic segments are
-   * JSON-encoded so `topic` stays `string[]`.
+   * 'none' (default): `ScVal` topics and values are serialised as base64-encoded
+   * XDR strings, matching the Soroban RPC wire format. 'native': `scValToNative`
+   * is applied to topics and value, encoded JSON-safely (bigint as decimal
+   * string, bytes as hex), so consumers and webhook receivers don't need
+   * stellar-sdk. Non-string topic segments are JSON-encoded so `topic` stays
+   * `string[]`.
    */
   decode?: EventDecodeMode;
   /**
@@ -613,7 +615,7 @@ export class RpcEventSource implements EventSource {
     const events: RawContractEvent[] = rawEvents.map((rawEvent) => {
       const event = rawEvent as {
         id: string;
-        contractId: string;
+        contractId: unknown;
         ledger: number;
         topic?: unknown[];
         value: unknown;
@@ -626,10 +628,10 @@ export class RpcEventSource implements EventSource {
         typeof event.ledgerClosedAt === 'string' ? event.ledgerClosedAt : undefined;
       return {
         id: event.id,
-        contractId: event.contractId,
+        contractId: normalizeContractId(event.contractId),
         ledger: event.ledger,
         topic: (event.topic ?? []).map((topicItem) =>
-          native ? decodeTopicToString(topicItem) : String(topicItem),
+          native ? decodeTopicToString(topicItem) : encodeScValTopicBase64(topicItem),
         ),
         value: native ? decodeScValToJson(event.value) : event.value,
         ...(txHash !== undefined ? { txHash } : {}),

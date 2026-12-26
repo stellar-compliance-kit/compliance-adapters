@@ -232,10 +232,12 @@ complete example.
 
 ## Decoding events to native JS (`decode`)
 
-By default (`decode: 'none'`) `RpcEventSource` emits raw SDK values. Pass
-`decode: 'native'` to apply `scValToNative` to topics and value with JSON-safe
-encoding — bigint (e.g. `i128`) as a decimal string, bytes as hex, maps as
-plain objects — so webhook receivers don't need stellar-sdk:
+By default (`decode: 'none'`) `RpcEventSource` serialises each `ScVal` topic
+segment and `value` as a base64-encoded XDR string (the same format Soroban RPC
+returns), so webhook payloads do not contain `[object Object]` or SDK-internal
+fields. Pass `decode: 'native'` to apply `scValToNative` to topics and value
+with JSON-safe encoding — bigint (e.g. `i128`) as a decimal string, bytes as
+hex, maps as plain objects — so webhook receivers don't need stellar-sdk:
 
 ```ts
 const eventSource = new RpcEventSource({ rpcUrl, networkPassphrase, contractIds, startLedger, decode: 'native' });
