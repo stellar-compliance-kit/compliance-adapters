@@ -1351,6 +1351,8 @@ export interface CliArgs {
   csvPath?: string;
   /** Path to a module exporting a SanctionsProvider-compatible default export. */
   providerModulePath?: string;
+  /** Explicitly opt in to the built-in mock provider for a live sync. */
+  mock?: boolean;
   /** Wrap the selected provider with RateLimitedSanctionsProvider's backoff/concurrency protection. */
   rateLimit?: boolean;
   /** Opt in to delisting: remove denylist addresses the provider has cleared. Requires `denylistSnapshotPath`. */
@@ -1451,6 +1453,9 @@ export function parseArgs(argv: string[]): CliArgs {
       case '--provider-module':
         args.providerModulePath = readValue(arg, i);
         i += 1;
+        break;
+      case '--mock':
+        args.mock = true;
         break;
       case '--rate-limit':
         args.rateLimit = true;
@@ -1567,7 +1572,10 @@ OPTIONS:
                                local testing since it is visible in shell history/process lists)
   --csv <path>                Use a CsvSanctionsProvider backed by the given CSV file
   --provider-module <path>    Dynamically import a module whose default export is a
-                               SanctionsProvider to use instead of the mock/CSV provider
+                               SanctionsProvider to use instead of the CSV/mock provider
+  --mock                      Use the built-in mock provider for a live sync. Dry runs
+                               and --plan use the mock provider by default when no
+                               provider is given
   --rate-limit                Wrap the selected provider with RateLimitedSanctionsProvider
   --reconcile                 Opt in to delisting: remove addresses from the denylist once the
                                provider no longer flags them (requires --denylist-snapshot);
@@ -1671,6 +1679,14 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     return;
   }
 
+  if (!args.dryRun && !args.plan && !args.providerModulePath && !args.csvPath && !args.mock) {
+    logger.error?.(
+      'sanctions-oracle: Missing required flags for a live sync: no provider selected. Pass --csv <path>, --provider-module <path>, or --mock (or pass --dry-run).',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   let addresses: string[];
   try {
     const parsed = JSON.parse(fs.readFileSync(args.addressesPath, 'utf8'));
@@ -1751,10 +1767,12 @@ async function runCliOnce(argv?: string[]): Promise<void> {
   }
 
   let provider: SanctionsProvider;
+  let providerLabel: string;
   if (args.providerModulePath) {
     try {
       const imported = await import(args.providerModulePath);
       provider = (imported.default ?? imported) as SanctionsProvider;
+      providerLabel = `provider module (${args.providerModulePath})`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error(`Failed to load provider module ${args.providerModulePath}: ${message}`);
@@ -1763,13 +1781,17 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     }
   } else if (args.csvPath) {
     provider = new CsvSanctionsProvider(args.csvPath);
+    providerLabel = `CSV (${args.csvPath})`;
   } else {
     provider = new MockSanctionsProvider();
+    providerLabel = 'mock';
   }
 
   if (args.rateLimit) {
     provider = new RateLimitedSanctionsProvider(provider);
+    providerLabel = `${providerLabel} (rate-limited)`;
   }
+  logger.info(`sanctions-oracle: active provider: ${providerLabel}`);
 
   if (args.dryRun || args.plan) {
     // Fee estimation needs RPC details and the submitting account; it is

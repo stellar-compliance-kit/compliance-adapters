@@ -55,6 +55,7 @@ export interface CliArgs {
     dryRun: boolean;
     // (undocumented)
     help?: boolean;
+    mock?: boolean;
     // (undocumented)
     networkPassphrase?: string;
     providerModulePath?: string;
