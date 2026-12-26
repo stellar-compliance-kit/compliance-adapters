@@ -9,9 +9,10 @@
  *
  * Phases tracked
  * ──────────────
- * rpc_poll    — each call to `eventSource.getEvents()`
- * event_relay — each call to the `onEvent` handler (one per received event)
- * webhook     — each call to a `WebhookSender.send()` (tracked at call site)
+ * rpc_poll     — each call to `eventSource.getEvents()`
+ * event_relay  — each call to the `onEvent` handler (one per received event)
+ * webhook      — each call to a `WebhookSender.send()` (tracked at call site)
+ * event_decode — per-event native decoding failures that fell back to base64 XDR
  *
  * Gauges
  * ──────
@@ -37,9 +38,9 @@ export {
 } from '@compliance-adapters/metrics';
 export type { Counter, Gauge, Histogram, Outcome };
 
-export type Phase = 'rpc_poll' | 'event_relay' | 'webhook' | 'rpc_failover';
+export type Phase = 'rpc_poll' | 'event_relay' | 'webhook' | 'rpc_failover' | 'event_decode';
 
-const PHASES: Phase[] = ['rpc_poll', 'event_relay', 'webhook', 'rpc_failover'];
+const PHASES: Phase[] = ['rpc_poll', 'event_relay', 'webhook', 'rpc_failover', 'event_decode'];
 
 /**
  * Canonical name of the lag gauge: how many ledgers the listener is behind the

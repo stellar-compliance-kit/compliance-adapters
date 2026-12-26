@@ -245,6 +245,12 @@ const eventSource = new RpcEventSource({ rpcUrl, networkPassphrase, contractIds,
 
 Non-string topic segments are JSON-encoded so `topic` stays `string[]`.
 
+If native decoding fails for one event, the listener does not fail the whole
+page: `RpcEventSource` catches the error per event, logs a warning, increments
+the `event_decode` failure counter, and emits that event with base64 XDR
+`topic`/`value` plus a `decodeError` string. The cursor still advances, so one
+unusual event does not stop delivery for other contracts.
+
 ## Resuming after a restart (`cursorStore`)
 
 By default the polling cursor lives in memory only, so a restarted listener
@@ -662,6 +668,7 @@ phases:
 - `rpc_poll` — each polling call to `eventSource.getEvents()`
 - `event_relay` — each call to the `onEvent` callback
 - `webhook` — each outbound `HttpWebhookSender.send()` attempt
+- `event_decode` — each per-event native decode failure that fell back to base64 XDR
 
 Each phase carries a low-cardinality `outcome` label:
 

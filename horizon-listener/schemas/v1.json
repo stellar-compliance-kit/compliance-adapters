@@ -39,7 +39,11 @@
           }
         },
         "value": {
-          "description": "Event body: the raw ScVal (base64 XDR when serialized) or, with `decode: 'native'`, its JSON-safe native form."
+          "description": "Event body: the raw ScVal (base64 XDR when serialized) or, with `decode: 'native'`, its JSON-safe native form. If native decoding failed for this event, `topic` and `value` fall back to base64 XDR and `decodeError` is set."
+        },
+        "decodeError": {
+          "type": "string",
+          "description": "Present when native decoding failed for this event; describes the error. `topic` and `value` are then base64-encoded XDR."
         },
         "txHash": {
           "type": "string",

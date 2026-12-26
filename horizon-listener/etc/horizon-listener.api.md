@@ -213,11 +213,12 @@ export { NoopTracer }
 export { Outcome }
 
 // @public (undocumented)
-export type Phase = 'rpc_poll' | 'event_relay' | 'webhook';
+export type Phase = 'rpc_poll' | 'event_relay' | 'webhook' | 'rpc_failover' | 'event_decode';
 
 // @public
 export interface RawContractEvent {
     contractId: string;
+    decodeError?: string;
     id: string;
     ledger: number;
     ledgerClosedAt?: string;
@@ -245,6 +246,8 @@ export interface RpcEventSourceOptions {
     contractIds: string[];
     // (undocumented)
     limit?: number;
+    // (undocumented)
+    logger?: Logger;
     // (undocumented)
     networkPassphrase: string;
     // (undocumented)
