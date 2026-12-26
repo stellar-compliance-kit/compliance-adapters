@@ -5,7 +5,7 @@
 
 import {
   CursorOutOfRangeError,
-  StartLedgerInFutureError,
+  StartLedgerAheadOfNetworkError,
   type EventSource,
   type RawContractEvent,
 } from './eventSource';
@@ -124,7 +124,7 @@ export interface HorizonListenerOptions {
    *
    * This option only applies to pruned history (a cursor below the oldest
    * available ledger). A `startLedger` ahead of the network
-   * ({@link StartLedgerInFutureError}) always fails, regardless of this setting.
+   * ({@link StartLedgerAheadOfNetworkError}) always fails, regardless of this setting.
    */
   onGap?: 'fail' | 'skipToOldest';
   /**
@@ -226,6 +226,8 @@ export class HorizonListener {
   private readonly concurrency: number;
   private readonly orderingKey: 'contract' | 'none';
   private readonly onGap: 'fail' | 'skipToOldest';
+  private readonly cursorStore?: CursorStore;
+  private readonly continueOnFailureHandlerError: boolean;
   private handler: (event: RawContractEvent, context?: TracingContext) => Promise<void> | void;
 
   private cursor: string | undefined;
@@ -271,7 +273,7 @@ export class HorizonListener {
    * @throws {Error} When max retries are exceeded for consecutive polling failures.
    * This is an unrecoverable error that indicates the listener cannot continue.
    * @throws {CursorOutOfRangeError} When the cursor points at pruned history and `onGap` is `'fail'`.
-   * @throws {StartLedgerInFutureError} When `startLedger` is ahead of the network's latest ledger.
+   * @throws {StartLedgerAheadOfNetworkError} When `startLedger` is ahead of the network's latest ledger.
    *
    * Pass `{ signal }` to stop the listener via an AbortController; the returned
    * promise resolves once the loop has wound down. An already-aborted signal
@@ -416,7 +418,7 @@ export class HorizonListener {
         pollSpan.setAttribute('poll.attempt', this.attempt);
         pollSpan.end('error', err instanceof Error ? err : new Error(String(err)));
 
-        if (err instanceof StartLedgerInFutureError) {
+        if (err instanceof StartLedgerAheadOfNetworkError) {
           this.running = false;
           this.logger.error(
             `horizon-listener: startLedger ${err.requested} is ahead of the network's latest ` +
@@ -534,13 +536,17 @@ export class HorizonListener {
       // page can still carry an advanced cursor while more ledgers remain, so
       // page emptiness alone must not end backfill.
       const cursorLedger = this.resolveCursorLedger(response);
+      // Without a known chain head, fall back to the page-emptiness signal.
       const caughtUp =
-        response.latestLedger == null ||
-        cursorLedger == null ||
-        cursorLedger >= response.latestLedger;
+        response.latestLedger != null && cursorLedger != null
+          ? cursorLedger >= response.latestLedger
+          : response.events.length === 0;
 
       if (response.latestLedger != null && cursorLedger != null) {
         this.metrics.setLedgerLag(Math.max(0, response.latestLedger - cursorLedger));
+      } else if (response.latestLedger != null && response.events.length === 0) {
+        // An empty page with an opaque cursor means nothing is left to read.
+        this.metrics.setLedgerLag(0);
       }
       this.logger.debug('horizon-listener: cursor advanced', this.cursor);
 

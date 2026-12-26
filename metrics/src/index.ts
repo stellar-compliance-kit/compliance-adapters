@@ -20,7 +20,7 @@
  *   that receive no registry stay completely side-effect-free.
  */
 
-export type Outcome = 'success' | 'failure' | 'cancelled';
+export type Outcome = 'success' | 'failure' | 'cancelled' | 'failure_handler_error';
 
 /**
  * Escape a label value per the Prometheus exposition format:
@@ -489,7 +489,9 @@ export class MetricsRegistry<Phase extends string> {
 
     // ── Histogram ────────────────────────────────────────────────────────────
     const histName = `${this.prefix}_duration_ms`;
-    lines.push(`# HELP ${histName}_bucket ${escapeHelp('Histogram of phase durations in milliseconds')}`);
+    lines.push(
+      `# HELP ${histName}_bucket ${escapeHelp('Histogram of phase durations in milliseconds')}`,
+    );
     lines.push(`# TYPE ${histName} histogram`);
 
     for (const phase of this.phases) {
@@ -511,9 +513,7 @@ export class MetricsRegistry<Phase extends string> {
       for (const phase of this.phases) {
         const { count, sum, quantiles } = this.summary.snapshot(phase);
         for (const [q, value] of quantiles) {
-          lines.push(
-            `${summaryName}{phase="${escapeLabelValue(phase)}",quantile="${q}"} ${value}`,
-          );
+          lines.push(`${summaryName}{phase="${escapeLabelValue(phase)}",quantile="${q}"} ${value}`);
         }
         lines.push(`${summaryName}_sum{phase="${escapeLabelValue(phase)}"} ${sum}`);
         lines.push(`${summaryName}_count{phase="${escapeLabelValue(phase)}"} ${count}`);

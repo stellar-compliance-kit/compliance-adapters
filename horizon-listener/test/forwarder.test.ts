@@ -96,66 +96,76 @@ describe('KafkaForwarder (#1005)', () => {
 
 describe('SqsForwarder (#1063)', () => {
   const queueUrl = 'https://sqs.us-east-1.amazonaws.com/123456789012/stellar-events';
+  const okClient = () => ({ sendMessageBatch: jest.fn().mockResolvedValue({}) });
 
   it('implements the EventForwarder interface', () => {
-    const forwarder: EventForwarder = new SqsForwarder({
-      queueUrl,
-      client: { send: jest.fn().mockResolvedValue({}) },
-    });
+    const forwarder: EventForwarder = new SqsForwarder({ queueUrl, client: okClient() });
     expect(typeof forwarder.send).toBe('function');
     expect(typeof forwarder.stop).toBe('function');
   });
 
   it('sends a single message with the decoded JSON envelope', async () => {
-    const send = jest.fn().mockResolvedValue({});
-    const forwarder = new SqsForwarder({ queueUrl, client: { send } });
+    const client = okClient();
+    const forwarder = new SqsForwarder({ queueUrl, client });
 
     await forwarder.send(event);
 
-    expect(send).toHaveBeenCalledTimes(1);
-    const command = send.mock.calls[0][0];
-    expect(command.input.QueueUrl).toBe(queueUrl);
-    expect(command.input.Entries).toHaveLength(1);
-    expect(JSON.parse(command.input.Entries[0].MessageBody)).toEqual({
-      schemaVersion: 1,
-      event,
-    });
-    expect(command.input.Entries[0].MessageAttributes).toMatchObject({
+    expect(client.sendMessageBatch).toHaveBeenCalledTimes(1);
+    const params = client.sendMessageBatch.mock.calls[0][0];
+    expect(params.QueueUrl).toBe(queueUrl);
+    expect(params.Entries).toHaveLength(1);
+    expect(JSON.parse(params.Entries[0].MessageBody)).toEqual({ schemaVersion: 1, event });
+    expect(params.Entries[0].MessageAttributes).toMatchObject({
       'Content-Type': { DataType: 'String', StringValue: 'application/json' },
-      'X-Compliance-Schema-Version': { DataType: 'String', StringValue: '1' },
+      'X-Compliance-Schema-Version': { StringValue: '1' },
       'Idempotency-Key': { DataType: 'String', StringValue: event.id },
     });
   });
 
-  it('batches up to 10 messages', async () => {
-    const send = jest.fn().mockResolvedValue({});
-    const forwarder = new SqsForwarder({ queueUrl, client: { send } });
+  it('batches up to 10 messages per SendMessageBatch call', async () => {
+    const client = okClient();
+    const forwarder = new SqsForwarder({ queueUrl, client });
 
     const events: RawContractEvent[] = Array.from({ length: 11 }, (_, i) => ({
       ...event,
       id: `123-${i}`,
     }));
-    for (const e of events) {
-      await forwarder.send(e);
-    }
-    await forwarder.stop();
+    await Promise.all(events.map((e) => forwarder.send(e)));
 
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0][0].input.Entries).toHaveLength(10);
-    expect(send.mock.calls[1][0].input.Entries).toHaveLength(1);
-    expect(send.mock.calls[1][0].input.Entries[0].Id).toBe('123-10');
+    expect(client.sendMessageBatch).toHaveBeenCalledTimes(2);
+    expect(client.sendMessageBatch.mock.calls[0][0].Entries).toHaveLength(10);
+    expect(client.sendMessageBatch.mock.calls[1][0].Entries).toHaveLength(1);
+    expect(
+      JSON.parse(client.sendMessageBatch.mock.calls[1][0].Entries[0].MessageBody).event.id,
+    ).toBe('123-10');
   });
 
   it('flushes buffered messages on stop', async () => {
-    const send = jest.fn().mockResolvedValue({});
-    const forwarder = new SqsForwarder({ queueUrl, client: { send } });
+    const client = okClient();
+    const forwarder = new SqsForwarder({ queueUrl, client, flushIntervalMs: 60_000 });
 
-    await forwarder.send(event);
-    expect(send).not.toHaveBeenCalled();
+    const pending = forwarder.send(event);
+    expect(client.sendMessageBatch).not.toHaveBeenCalled();
 
     await forwarder.stop();
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][0].input.Entries).toHaveLength(1);
+    await pending;
+    expect(client.sendMessageBatch).toHaveBeenCalledTimes(1);
+    expect(client.sendMessageBatch.mock.calls[0][0].Entries).toHaveLength(1);
+  });
+
+  it('rejects only the entries SQS reports as failed', async () => {
+    const client = {
+      sendMessageBatch: jest
+        .fn()
+        .mockResolvedValue({ Failed: [{ Id: '1', Code: 'InternalError' }] }),
+    };
+    const forwarder = new SqsForwarder({ queueUrl, client });
+    const [first, second] = await Promise.allSettled([
+      forwarder.send(event),
+      forwarder.send({ ...event, id: '123-1' }),
+    ]);
+    expect(first.status).toBe('fulfilled');
+    expect(second.status).toBe('rejected');
   });
 
   it('records metrics on success and failure', async () => {
@@ -169,30 +179,22 @@ describe('SqsForwarder (#1063)', () => {
       getLedgerLag: () => 0,
     } as unknown as AnyMetricsRegistry;
 
-    const ok = new SqsForwarder({
-      queueUrl,
-      client: { send: jest.fn().mockResolvedValue({}) },
-      metrics,
-    });
+    const ok = new SqsForwarder({ queueUrl, client: okClient(), metrics });
     await ok.send(event);
-    await ok.stop();
     expect(inc).toHaveBeenCalledWith('webhook', 'success');
 
     inc.mockClear();
     const failing = new SqsForwarder({
       queueUrl,
-      client: { send: jest.fn().mockRejectedValue(new Error('sqs down')) },
+      client: { sendMessageBatch: jest.fn().mockRejectedValue(new Error('sqs down')) },
       metrics,
     });
-    await failing.send(event);
-    await expect(failing.stop()).rejects.toThrow('sqs down');
+    await expect(failing.send(event)).rejects.toThrow('sqs down');
     expect(inc).toHaveBeenCalledWith('webhook', 'failure');
   });
 
   it('validates its options', () => {
-    expect(
-      () => new SqsForwarder({ queueUrl: '', client: { send: jest.fn() } }),
-    ).toThrow(/queueUrl/);
+    expect(() => new SqsForwarder({ queueUrl: '', client: okClient() })).toThrow(/queueUrl/);
     expect(() => new SqsForwarder({ queueUrl, client: {} as SqsClient })).toThrow(/client/);
   });
 });

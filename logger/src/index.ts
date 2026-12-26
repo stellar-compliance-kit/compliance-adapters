@@ -126,14 +126,16 @@ export interface Logger {
  */
 export function getChildLogger(logger: Logger, bindings: Record<string, unknown>): Logger {
   if (typeof logger.child === 'function') return logger.child(bindings);
-  const wrap = (fn: (...args: unknown[]) => void) => (...args: unknown[]) => fn(bindings, ...args);
+  const wrap =
+    (fn: (...args: unknown[]) => void) =>
+    (...args: unknown[]) =>
+      fn(bindings, ...args);
   const child: Logger = {
     debug: wrap(logger.debug.bind(logger)),
     info: wrap(logger.info.bind(logger)),
     warn: wrap(logger.warn.bind(logger)),
     error: wrap(logger.error.bind(logger)),
-    child: (next: Record<string, unknown>) =>
-      getChildLogger(logger, { ...bindings, ...next }),
+    child: (next: Record<string, unknown>) => getChildLogger(logger, { ...bindings, ...next }),
   };
   return child;
 }
@@ -312,8 +314,7 @@ export function createLeveledLogger(base: Logger, minLevel: LogLevel): Logger {
     info: (...args: unknown[]) => emit('info', args),
     warn: (...args: unknown[]) => emit('warn', args),
     error: (...args: unknown[]) => emit('error', args),
-    child: (bindings: Record<string, unknown>) =>
-      makeBoundChild(base, bindings, emitBound),
+    child: (bindings: Record<string, unknown>) => makeBoundChild(base, bindings, emitBound),
   };
 }
 
@@ -394,9 +395,7 @@ export interface SamplingLoggerOptions {
   sampleRate?: number;
 }
 
-function resolveDebugSampleRate(
-  rateOrOptions: number | SamplingLoggerOptions,
-): number {
+function resolveDebugSampleRate(rateOrOptions: number | SamplingLoggerOptions): number {
   const rate =
     typeof rateOrOptions === 'number'
       ? rateOrOptions
@@ -482,7 +481,10 @@ function matchesPath(path: string[], pattern: string[]): boolean {
   // A leading wildcard allows the remaining pattern to match at any depth,
   // so `*.secret` covers both `user.secret` and `a.b.secret`.
   if (pattern[0] === '*' || pattern[0] === '**') {
-    return matchesPath(path, pattern.slice(1)) || (path.length > 0 && matchesPath(path.slice(1), pattern));
+    return (
+      matchesPath(path, pattern.slice(1)) ||
+      (path.length > 0 && matchesPath(path.slice(1), pattern))
+    );
   }
   return (
     path.length > 0 &&
@@ -498,7 +500,10 @@ const DEFAULT_PATTERNS = DEFAULT_REDACTED_KEYS.map((key) => [key]);
  * configured pattern or a known secret name. Errors and non-objects pass
  * through untouched.
  */
-export function redactSensitiveFields(value: unknown, options: RedactingLoggerOptions = {}): unknown {
+export function redactSensitiveFields(
+  value: unknown,
+  options: RedactingLoggerOptions = {},
+): unknown {
   const replacement = options.replacement ?? REDACTED;
   const patterns = [
     ...DEFAULT_PATTERNS,
@@ -635,7 +640,9 @@ export function jsonLogger(
       traceContext?.traceId && traceContext.spanId
         ? { traceId: traceContext.traceId, spanId: traceContext.spanId }
         : {};
-    stream.write(JSON.stringify({ time: Date.now(), level, msg, ...context, ...traceFields }) + '\n');
+    stream.write(
+      JSON.stringify({ time: Date.now(), level, msg, ...context, ...traceFields }) + '\n',
+    );
   };
   return {
     debug: (...args: unknown[]) => emit('debug', args),
@@ -733,9 +740,45 @@ export function prettyLogger(options: PrettyLoggerOptions = {}): Logger {
       traceContext?.traceId && traceContext.spanId
         ? { traceId: traceContext.traceId, spanId: traceContext.spanId }
         : {};
-    stream.write(
-      formatPrettyLine(level, msg, { ...context, ...traceFields }, Date.now(), colour),
-    );
+    stream.write(formatPrettyLine(level, msg, { ...context, ...traceFields }, Date.now(), colour));
+  };
+  return {
+    debug: (...args: unknown[]) => emit('debug', args),
+    info: (...args: unknown[]) => emit('info', args),
+    warn: (...args: unknown[]) => emit('warn', args),
+    error: (...args: unknown[]) => emit('error', args),
+  };
+}
+
+export interface CreatePrettyLoggerOptions {
+  /** Emit human-readable lines. Defaults to `LOG_PRETTY === '1'`. */
+  pretty?: boolean;
+  /** Disable ANSI colour codes in pretty output. Defaults to `false`. */
+  noColor?: boolean;
+}
+
+/**
+ * Create a console-backed logger for local development. With `pretty: true`
+ * (or `LOG_PRETTY=1`) each line holds an ISO timestamp, a coloured level, the
+ * message and any fields; otherwise it emits one JSON object per line. Each
+ * level is written with the matching `console` method.
+ *
+ * @example
+ * ```ts
+ * const logger = createPrettyLogger({ pretty: true });
+ * logger.warn('disk almost full', { freeMb: 12 });
+ * ```
+ */
+export function createPrettyLogger(options: CreatePrettyLoggerOptions = {}): Logger {
+  const pretty = options.pretty ?? envPrettyEnabled();
+  const colour = !options.noColor;
+  const emit = (level: LogLevel, args: unknown[]): void => {
+    const { msg, context } = argsToRecord(args);
+    const line = pretty
+      ? formatPrettyLine(level, msg, context, Date.now(), colour).replace(/\n$/, '')
+      : JSON.stringify({ time: new Date().toISOString(), level, message: msg, ...context });
+    // eslint-disable-next-line no-console
+    console[level](line);
   };
   return {
     debug: (...args: unknown[]) => emit('debug', args),

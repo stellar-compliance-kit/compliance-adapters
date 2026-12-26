@@ -1,4 +1,5 @@
 import { HorizonListener } from '../src/listener';
+import { MetricsRegistry } from '../src/metrics';
 import type { EventSource, RawContractEvent } from '../src/eventSource';
 import { computeBackoffDelayMs } from '@compliance-adapters/backoff';
 
@@ -581,8 +582,8 @@ describe('HorizonListener', () => {
     expect(onEvent).toHaveBeenCalledTimes(2);
     expect(onEventFailure).toHaveBeenCalledTimes(1);
     expect(onEventFailure).toHaveBeenCalledWith(eventA, eventError);
-    expect(onEvent).toHaveBeenNthCalledWith(1, eventA);
-    expect(onEvent).toHaveBeenNthCalledWith(2, eventB);
+    expect(onEvent).toHaveBeenNthCalledWith(1, eventA, expect.anything());
+    expect(onEvent).toHaveBeenNthCalledWith(2, eventB, expect.anything());
   });
 
   it('handles onEventFailure callback errors without interrupting the listener', async () => {
@@ -833,14 +834,16 @@ describe('HorizonListener', () => {
       const getEvents = jest
         .fn()
         .mockResolvedValueOnce({ events: [eventA], nextCursor: 'cursor-1' })
-        .mockResolvedValueOnce({ events: [], nextCursor: 'cursor-1' });
+        .mockResolvedValueOnce({ events: [eventA], nextCursor: 'cursor-1' });
 
       const onEvent = jest
         .fn()
         .mockImplementationOnce(() => {
           throw eventError;
         })
-        .mockImplementation(() => {});
+        .mockImplementation(() => {
+          listener.stop();
+        });
 
       const onEventFailure = jest
         .fn()
@@ -876,7 +879,8 @@ describe('HorizonListener', () => {
       expect(getEvents).toHaveBeenNthCalledWith(1, undefined);
       expect(getEvents).toHaveBeenNthCalledWith(2, undefined);
       expect(sleepCalls).toEqual([delay]);
-      expect(onEventFailure).toHaveBeenCalledTimes(2);
+      expect(onEvent).toHaveBeenCalledTimes(2);
+      expect(onEventFailure).toHaveBeenCalledTimes(1);
       expect(logger.error).toHaveBeenCalledWith(
         'horizon-listener: onEventFailure handler threw',
         failureError,
@@ -917,7 +921,9 @@ describe('HorizonListener', () => {
       await listener.start();
 
       expect(onEventFailure).toHaveBeenCalledWith(eventA, eventError);
-      expect(sleepCalls).toEqual([]);
+      // Only the regular poll-interval sleep happens: no retry backoff.
+      expect(sleepCalls).toHaveLength(1);
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('retrying page'));
       expect(getEvents).toHaveBeenCalledTimes(1);
     });
 
@@ -937,13 +943,7 @@ describe('HorizonListener', () => {
         throw failureError;
       });
 
-      const metrics = {
-        eventsProcessed: 0,
-        eventsFailed: 0,
-        failureHandlerErrors: 0,
-        polls: 0,
-        pollErrors: 0,
-      };
+      const metrics = new MetricsRegistry();
 
       const listener = new HorizonListener({
         eventSource: { getEvents },
@@ -959,8 +959,8 @@ describe('HorizonListener', () => {
 
       await listener.start();
 
-      expect(metrics.eventsFailed).toBe(1);
-      expect(metrics.failureHandlerErrors).toBe(1);
+      expect(metrics.counter.get('event_relay', 'failure')).toBe(1);
+      expect(metrics.counter.get('event_relay', 'failure_handler_error')).toBe(1);
     });
   });
 });

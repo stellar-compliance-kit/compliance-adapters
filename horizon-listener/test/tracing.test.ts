@@ -218,7 +218,7 @@ describe('DefaultTracer context propagation', () => {
     const spanId = 'd'.repeat(16);
     const ctx = tracer.extractContext(`00-${traceId}-${spanId}-01`);
 
-    expect(ctx).toEqual({ traceId, spanId });
+    expect(ctx).toEqual({ traceId, spanId, sampled: true });
   });
 
   it('extractContext returns undefined for malformed headers', () => {

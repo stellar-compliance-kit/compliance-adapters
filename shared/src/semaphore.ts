@@ -52,7 +52,8 @@ export interface SemaphoreMetrics {
   onWaitTime?: (waitMs: number) => void;
 }
 
-export interface SemaphoreOptions {
+export interface SemaphoreOptions extends SemaphoreMetrics {
+  /** Observability hooks. Hooks may also be passed directly on the options object. */
   metrics?: SemaphoreMetrics;
 }
 
@@ -106,7 +107,10 @@ export function createSemaphore(limit: number, options?: SemaphoreOptions): Sema
     throw new Error('semaphore limit must be a positive number or Infinity');
   }
 
-  const metrics = options?.metrics;
+  const metrics: SemaphoreMetrics = {
+    onQueueDepthChange: options?.metrics?.onQueueDepthChange ?? options?.onQueueDepthChange,
+    onWaitTime: options?.metrics?.onWaitTime ?? options?.onWaitTime,
+  };
 
   if (limit === Infinity) {
     return {

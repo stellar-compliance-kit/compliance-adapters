@@ -4,6 +4,8 @@ import { Keypair, Networks } from '@stellar/stellar-sdk';
 import {
   generateChallenge,
   createSep10Middleware,
+  createJwtMiddleware,
+  signJwt,
   resolveHomeDomain,
   UnknownHomeDomainError,
 } from '../../src';
@@ -27,6 +29,8 @@ export interface ExampleAppOptions {
   networkPassphrase?: string;
   /** HMAC secret for the session JWT returned by `POST /auth`. Defaults to a random demo secret. */
   jwtSecret?: string;
+  /** `iss` claim for the session JWT. Defaults to `sep10-auth-example`. */
+  jwtIssuer?: string;
 }
 
 export interface ExampleApp {

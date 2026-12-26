@@ -49,7 +49,7 @@ export class StartLedgerAheadOfNetworkError extends Error {
     cause?: unknown,
   ) {
     super(
-      `horizon-listener: requested ${requested ?? 'position'} is ahead of the network` +
+      `horizon-listener: requested ${typeof requested === 'number' ? `startLedger ${requested}` : (requested ?? 'position')} is ahead of the network` +
         (latestLedger != null ? ` (latest ledger: ${latestLedger})` : ''),
     );
     this.name = 'StartLedgerAheadOfNetworkError';
@@ -60,7 +60,7 @@ export class StartLedgerAheadOfNetworkError extends Error {
 }
 
 const OUT_OF_RANGE_PATTERN =
-  /out of range|ledger range|outside (of )?the (retention|ledger)|pruned|older than the oldest/i;
+  /out of range|ledger range|outside (of )?the (retention|ledger)|pruned|older than the oldest|greater than (the )?latest ledger/i;
 
 /**
  * Extracts the ledger sequence encoded in a cursor (`<ledger>-<index>`), if any.
@@ -285,6 +285,49 @@ const MAX_FILTERS_PER_REQUEST = 5;
 const MAX_CONTRACT_IDS = MAX_CONTRACT_IDS_PER_FILTER * MAX_FILTERS_PER_REQUEST;
 const MIN_PAGE_LIMIT = 1;
 const MAX_PAGE_LIMIT = 10_000;
+
+/**
+ * The Stellar SDK returns `contractId` as a `Contract` instance whose string
+ * form is the `C…` StrKey address. Custom event sources and older SDK versions
+ * may already provide a string. Always surface a plain string so JSON payloads
+ * and per-contract ordering keys never contain an object or Buffer.
+ */
+function normalizeContractId(contractId: unknown): string {
+  if (typeof contractId === 'string') return contractId;
+  if (
+    contractId !== null &&
+    typeof contractId === 'object' &&
+    typeof (contractId as { contractId?: unknown }).contractId === 'function'
+  ) {
+    return String((contractId as { contractId: () => unknown }).contractId());
+  }
+  return contractId == null ? '' : String(contractId);
+}
+
+/**
+ * Returns the base64 XDR representation of an undecoded ScVal. Strings are
+ * already serialised (either base64 XDR from a raw source or a plain string
+ * from a custom source) and pass through unchanged so existing callers keep
+ * working. The SDK returns ScVal instances that expose `toXDR('base64')`.
+ */
+function encodeScValBase64(value: unknown): unknown {
+  if (typeof value === 'string') return value;
+  if (value instanceof xdr.ScVal) return value.toXDR('base64');
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { toXDR?: unknown }).toXDR === 'function'
+  ) {
+    return (value as { toXDR: (format: 'base64') => string }).toXDR('base64');
+  }
+  return value;
+}
+
+/** Topic segments must stay strings, so non-ScVal objects fall back to String(). */
+function encodeScValTopicBase64(value: unknown): string {
+  const encoded = encodeScValBase64(value);
+  return typeof encoded === 'string' ? encoded : String(encoded);
+}
 
 // Real Soroban RPC request/response shapes vary slightly by SDK minor version and
 // require live network access to validate, so this class is intentionally kept out
@@ -633,7 +676,7 @@ export class RpcEventSource implements EventSource {
         topic: (event.topic ?? []).map((topicItem) =>
           native ? decodeTopicToString(topicItem) : encodeScValTopicBase64(topicItem),
         ),
-        value: native ? decodeScValToJson(event.value) : event.value,
+        value: native ? decodeScValToJson(event.value) : encodeScValBase64(event.value),
         ...(txHash !== undefined ? { txHash } : {}),
         ...(ledgerClosedAt !== undefined ? { ledgerClosedAt } : {}),
       };

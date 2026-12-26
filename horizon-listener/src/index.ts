@@ -147,11 +147,7 @@ export {
  * await forwarder.forward(event);
  * ```
  */
-export {
-  SqsForwarder,
-  type SqsForwarderOptions,
-  type SqsClient,
-} from './sqsForwarder';
+export { SqsForwarder, type SqsForwarderOptions, type SqsClient } from './forwarder';
 export {
   MetricsRegistry,
   NoopMetricsRegistry,
@@ -212,8 +208,4 @@ export {
  * });
  * ```
  */
-export {
-  FileCursorStore,
-  type CursorStore,
-  type FileCursorStoreOptions,
-} from './cursorStore';
+export { FileCursorStore, type CursorStore } from './cursorStore';

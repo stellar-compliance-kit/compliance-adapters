@@ -9,7 +9,7 @@ describe('RpcEventSource constructor validation', () => {
     // with Jest, so we verify the validation by examining the source code.
     const fs = require('fs');
     const sourceCode = fs.readFileSync(__dirname + '/../src/eventSource.ts', 'utf-8');
-    
+
     // Check for the validation pattern
     expect(sourceCode).toContain('if (options.contractIds.length === 0)');
     expect(sourceCode).toContain('throw new Error');
@@ -35,7 +35,7 @@ describe('RpcEventSource constructor validation', () => {
     const sourceCode = fs.readFileSync(__dirname + '/../src/eventSource.ts', 'utf-8');
 
     // Soroban RPC accepts at most 5 contract ids per filter and 5 filters per request.
-    expect(sourceCode).toContain('MAX_CONTRACTS_PER_FILTER');
+    expect(sourceCode).toContain('MAX_CONTRACT_IDS_PER_FILTER');
     expect(sourceCode).toContain('MAX_FILTERS_PER_REQUEST');
     expect(sourceCode).toContain('options.contractIds.length >');
     expect(sourceCode).toContain('throw new Error');

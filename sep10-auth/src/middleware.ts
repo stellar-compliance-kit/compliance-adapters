@@ -10,6 +10,7 @@ import { verifyChallenge, VerifyChallengeOptions } from './verify';
 import { RevocationStore } from './revocation';
 import { assertBareDomain } from './challenge';
 import { getErrorStatus, makeErrorBody, type Sep10ErrorCode } from './errors';
+import { verifyJwt } from './jwt';
 
 declare global {
   namespace Express {
@@ -155,6 +156,57 @@ export interface Sep10MiddlewareOptions extends VerifyChallengeOptions {
 }
 
 const DEFAULT_MAX_TOKEN_LENGTH = 8192;
+
+export interface JwtMiddlewareOptions {
+  secret: string;
+  issuer?: string;
+  revocationStore?: RevocationStore;
+  logger?: Logger;
+  maxTokenLength?: number;
+}
+
+/** Authenticate requests carrying a JWT issued after successful SEP-10 verification. */
+export function createJwtMiddleware(options: JwtMiddlewareOptions): RequestHandler {
+  if (!options.secret) throw new Error('sep10-auth: JWT secret must be non-empty');
+  const logger = options.logger ?? noopLogger;
+  const maxTokenLength = options.maxTokenLength ?? DEFAULT_MAX_TOKEN_LENGTH;
+
+  return async (req, res, next) => {
+    const authHeader = req.header('Authorization') ?? '';
+    const match = /^Bearer ([^\s]+)$/i.exec(authHeader);
+    const token = match?.[1];
+    if (!token) {
+      res.status(401).json({ error: 'unauthorized', reason: 'missing bearer token' });
+      return;
+    }
+    if (token.length > maxTokenLength) {
+      res.status(401).json({ error: 'unauthorized', reason: 'bearer token too large' });
+      return;
+    }
+
+    const payload = verifyJwt(token, options);
+    if (!payload) {
+      logger.warn('sep10-auth: JWT verification failed', { ip: req.ip, path: req.path });
+      res.status(401).json({ error: 'unauthorized', reason: 'invalid bearer token' });
+      return;
+    }
+    if (options.revocationStore) {
+      try {
+        if (await options.revocationStore.isRevoked(payload.sub)) {
+          res.status(401).json({ error: 'unauthorized', reason: 'address revoked' });
+          return;
+        }
+      } catch (error) {
+        logger.error('sep10-auth: revocation store lookup failed', error);
+        next(error);
+        return;
+      }
+    }
+    req.stellarAddress = payload.sub;
+    logger.debug('sep10-auth: request authenticated', { address: payload.sub, path: req.path });
+    next();
+  };
+}
 
 /**
  * RFC 6750 §3.1 error code for a 401 response: `invalid_request` when the
@@ -332,6 +384,7 @@ export async function verifyRequestHeaders(
       };
     }
     return fail(
+      'invalid_token',
       'invalid_token',
       result.error ?? 'invalid_token',
       'sep10-auth: challenge verification failed',

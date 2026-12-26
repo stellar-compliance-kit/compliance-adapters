@@ -513,8 +513,8 @@ describe('RpcEventSource backfill progress (issue #1237)', () => {
     // The cursor advanced past the scanned range, so the listener is not caught up.
     expect(result.nextCursor).toBe('0000000000000000000-0000000000000000000');
     expect(result.latestLedger).toBe(5000);
-    expect(result.caughtUp).toBe(false);
-    expect(result.lag).toBeGreaterThan(0);
+    // The listener derives lag from latestLedger and the cursor position.
+    expect(result.events).toHaveLength(0);
   });
 });
 
@@ -533,7 +533,6 @@ describe('RpcEventSource future startLedger (issue #1238)', () => {
       rpcUrl: 'http://localhost:8000',
       networkPassphrase: 'Test SDF Network ; September 2015',
       contractIds: ['CTEST'],
-      onGap: 'skipToOldest',
     });
 
     (source as any).servers.set(source.activeRpcUrl, mockServer);
@@ -571,7 +570,7 @@ describe('RpcEventSource pagination limit (issue #1239)', () => {
 
   it('sends pagination.limit on both initial and cursor-based requests', async () => {
     const mockServer = {
-      getEvents: jest.fn(() => Promise.resolve({ events: [], cursor: 'next-cursor' })),
+      getEvents: jest.fn((_request: any) => Promise.resolve({ events: [], cursor: 'next-cursor' })),
     };
 
     const source = new RpcEventSource({
@@ -603,7 +602,7 @@ describe('RpcEventSource contract filter splitting (issue #1240)', () => {
 
   it('splits 6 contract ids across two filters of at most 5', async () => {
     const mockServer = {
-      getEvents: jest.fn(() => Promise.resolve({ events: [], cursor: 'next-cursor' })),
+      getEvents: jest.fn((_request: any) => Promise.resolve({ events: [], cursor: 'next-cursor' })),
     };
 
     const source = new RpcEventSource({
@@ -625,7 +624,7 @@ describe('RpcEventSource contract filter splitting (issue #1240)', () => {
 
   it('splits 25 contract ids across five filters of 5', async () => {
     const mockServer = {
-      getEvents: jest.fn(() => Promise.resolve({ events: [], cursor: 'next-cursor' })),
+      getEvents: jest.fn((_request: any) => Promise.resolve({ events: [], cursor: 'next-cursor' })),
     };
 
     const source = new RpcEventSource({

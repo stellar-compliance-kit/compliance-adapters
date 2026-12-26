@@ -90,6 +90,7 @@ export const SEP10_ERROR_STATUS: Readonly<Record<Sep10ErrorCode, number>> = {
   client_domain_unsupported: 400,
   invalid_client_domain: 400,
   invalid_memo: 400,
+  memo_with_muxed_account: 400,
   invalid_domain: 400,
   missing_transaction: 400,
   transaction_too_large: 400,
