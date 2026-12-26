@@ -244,16 +244,50 @@ describe('syncSanctionsToDenylist', () => {
     const allFlaggedAddresses = Object.keys(MOCK_FLAGGED_ADDRESSES);
     const twoAddresses = allFlaggedAddresses.slice(0, 2);
 
-    await expect(
-      syncSanctionsToDenylist({
-        provider,
-        addresses: twoAddresses,
-        writer,
-        dryRun: false,
-      }),
-    ).rejects.toThrow('write failed');
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: twoAddresses,
+      writer,
+      dryRun: false,
+    });
 
-    expect(writer.addToDenylist).toHaveBeenCalledTimes(1);
+    expect(writer.addToDenylist).toHaveBeenCalledTimes(2);
+    expect(result.failed).toEqual([twoAddresses[0]]);
+    expect(result.written).toEqual([twoAddresses[1]]);
+  });
+
+  it('issue #1268: continues when the first of three writes fails', async () => {
+    const addresses = Object.keys(MOCK_FLAGGED_ADDRESSES).slice(0, 3);
+    const writer = makeFakeWriter();
+    writer.addToDenylist.mockRejectedValueOnce(new Error('write failed'));
+
+    const result = await syncSanctionsToDenylist({
+      provider: new MockSanctionsProvider(),
+      addresses,
+      writer,
+    });
+
+    expect(result.failedWithReasons).toEqual([{ address: addresses[0], error: 'write failed' }]);
+    expect(result.written).toEqual(addresses.slice(1));
+  });
+
+  it('issue #1268: stops after maxConsecutiveWriteFailures', async () => {
+    const addresses = Object.keys(MOCK_FLAGGED_ADDRESSES).slice(0, 4);
+    const writer = makeFakeWriter();
+    writer.addToDenylist
+      .mockResolvedValueOnce({ hash: 'h1' })
+      .mockRejectedValue(new Error('write failed'));
+
+    const result = await syncSanctionsToDenylist({
+      provider: new MockSanctionsProvider(),
+      addresses,
+      writer,
+      maxConsecutiveWriteFailures: 2,
+    });
+
+    expect(writer.addToDenylist).toHaveBeenCalledTimes(3);
+    expect(result.written).toEqual([addresses[0]]);
+    expect(result.failed).toEqual(addresses.slice(1));
   });
 
   it('returns correct statistics for mixed clean and flagged addresses', async () => {
@@ -471,6 +505,51 @@ describe('syncSanctionsToDenylist', () => {
     });
 
     expect(maxConcurrent).toBeLessThanOrEqual(3);
+  });
+
+  it('issue #1266: runs checks in parallel when concurrency covers the whole list', async () => {
+    let maxConcurrent = 0;
+    let currentConcurrent = 0;
+    const provider: SanctionsProvider = {
+      checkAddress: async () => {
+        currentConcurrent += 1;
+        maxConcurrent = Math.max(maxConcurrent, currentConcurrent);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        currentConcurrent -= 1;
+        return { flagged: false, source: 'test' };
+      },
+    };
+
+    await syncSanctionsToDenylist({
+      provider,
+      addresses: Array.from({ length: 5 }, (_, i) => validAddress(2000 + i)),
+      writer: makeFakeWriter(),
+      concurrency: 5,
+      dryRun: true,
+    });
+
+    expect(maxConcurrent).toBe(5);
+  });
+
+  it('issue #1265: returns when the deadline passes with a concurrency limit', async () => {
+    const provider: SanctionsProvider = {
+      checkAddress: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { flagged: false, source: 'test' };
+      },
+    };
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: Array.from({ length: 40 }, (_, i) => validAddress(3000 + i)),
+      writer: makeFakeWriter(),
+      concurrency: 2,
+      maxDurationMs: 100,
+      dryRun: true,
+    });
+
+    expect(result.deadlineExceeded).toBe(true);
+    expect(result.checked).toBeLessThan(40);
   });
 
   it('issue #59: throws error indicating simulation failure when prepareTransaction fails', async () => {
