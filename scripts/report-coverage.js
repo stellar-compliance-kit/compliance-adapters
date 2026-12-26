@@ -74,6 +74,11 @@ for (const r of rows) {
 
 markdown += `| **Combined Total** | **${overallStmts}** | **${overallBranch}** | **${overallFuncs}** | **${overallLines}** |\n`;
 
+if (rows.length === 0) {
+  console.error('Error: No per-package coverage data found. Run jest --coverage with --coverageDirectory set per package, or use the per-package coverage workflow.');
+  process.exit(1);
+}
+
 console.log(markdown);
 
 const summaryFile = process.env.GITHUB_STEP_SUMMARY;

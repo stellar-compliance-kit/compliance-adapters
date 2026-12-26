@@ -76,7 +76,22 @@ jobs:
         run: npm run test:types
 
       - name: Unit Tests
-        run: npm test -- --coverage
+        run: npm test
+
+      - name: Generate per-package coverage reports
+        run: |
+          for pkg in backoff logger shared tracing-types metrics tracing sep10-auth sanctions-oracle horizon-listener; do
+            npx jest --selectProjects "$pkg" --coverage \
+              --coverageDirectory="$pkg/coverage" \
+              --coverageReporters=json-summary lcov \
+              --passWithNoTests || true
+          done
+          for pkg in "examples/full-stack-demo" "examples/sep10-sanctions-gate"; do
+            npx jest --selectProjects "$pkg" --coverage \
+              --coverageDirectory="$pkg/coverage" \
+              --coverageReporters=json-summary lcov \
+              --passWithNoTests || true
+          done
 
       - name: CLI Wrapper Integration Tests
         # Spawns bin/compliance-adapters.js as a child process end-to-end
