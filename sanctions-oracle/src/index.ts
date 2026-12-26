@@ -98,6 +98,7 @@ export {
   createRpcDenylistWriter,
   runCli,
   ProviderResultCache,
+  type ProviderResultCacheOptions,
   DenylistWriter,
   AuditLogEntry,
   AuditLogger,
@@ -172,12 +173,7 @@ export {
  * });
  * ```
  */
-export {
-  withRetry,
-  RetryOptions,
-  defaultShouldRetry,
-  httpStatusFromError,
-} from './retry';
+export { withRetry, RetryOptions, defaultShouldRetry, httpStatusFromError } from './retry';
 
 /**
  * @example

@@ -4,6 +4,7 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import {
   Account,
   Contract,
@@ -47,25 +48,66 @@ interface CacheEntry {
   timestamp: number;
 }
 
+export interface ProviderResultCacheOptions {
+  /** Injectable clock for tests. Defaults to `Date.now`. */
+  now?: () => number;
+  /** Optional JSON file used to persist entries between runs. */
+  filePath?: string;
+  /** Called when the cache file cannot be read or is corrupt. Defaults to `console.warn`. */
+  onWarning?: (message: string) => void;
+}
+
+function isCacheEntry(value: unknown): value is CacheEntry {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const entry = value as { result?: unknown; timestamp?: unknown };
+  if (typeof entry.timestamp !== 'number' || !Number.isFinite(entry.timestamp)) return false;
+  if (entry.result === null || typeof entry.result !== 'object') return false;
+  const result = entry.result as { flagged?: unknown; source?: unknown };
+  return typeof result.flagged === 'boolean' && typeof result.source === 'string';
+}
+
 /**
  * Optional cache layer for SanctionsProvider results.
  * Avoids redundant provider calls for addresses checked recently.
+ *
+ * When constructed with a `filePath`, entries are loaded from that JSON file
+ * and can be persisted with {@link ProviderResultCache.save}. A corrupt or
+ * unreadable file is ignored with a warning so it never fails a sync.
  */
 export class ProviderResultCache {
   private cache: Map<string, CacheEntry> = new Map();
   private readonly ttlMs: number;
   private readonly maxEntries?: number;
   private readonly inFlight = new Map<string, Promise<CheckResult>>();
+  private readonly now: () => number;
+  private readonly filePath?: string;
+  private readonly onWarning: (message: string) => void;
 
   /**
    * Create a result cache with a specified time-to-live (TTL).
    * @param ttlMs Time-to-live for cached results in milliseconds
    * @param maxEntries Optional maximum number of entries to retain. When set,
    * the least-recently-used entry is evicted once the cache would exceed this size.
+   * @param options Optional clock, persistent file path, and warning handler.
    */
-  constructor(ttlMs: number = 3600000, maxEntries?: number) {
+  constructor(
+    ttlMs: number = 3600000,
+    maxEntries?: number,
+    options: ProviderResultCacheOptions = {},
+  ) {
     this.ttlMs = ttlMs;
     this.maxEntries = maxEntries;
+    this.now = options.now ?? Date.now;
+    this.filePath = options.filePath;
+    this.onWarning =
+      options.onWarning ??
+      ((message: string) => {
+        // eslint-disable-next-line no-console
+        console.warn(message);
+      });
+    if (this.filePath) {
+      this.loadFromFile();
+    }
   }
 
   /**
@@ -76,7 +118,7 @@ export class ProviderResultCache {
     const entry = this.cache.get(address);
     if (!entry) return undefined;
 
-    const now = Date.now();
+    const now = this.now();
     if (now - entry.timestamp > this.ttlMs) {
       this.cache.delete(address);
       return undefined;
@@ -96,7 +138,7 @@ export class ProviderResultCache {
     this.cache.delete(address);
     this.cache.set(address, {
       result,
-      timestamp: Date.now(),
+      timestamp: this.now(),
     });
 
     if (this.maxEntries !== undefined) {
@@ -114,6 +156,74 @@ export class ProviderResultCache {
    */
   delete(address: string): boolean {
     return this.cache.delete(address);
+  }
+
+  /**
+   * Persist the current entries to the configured cache file atomically.
+   * Does nothing when no `filePath` was given.
+   */
+  async save(): Promise<void> {
+    if (!this.filePath) return;
+    const entries: Record<string, CacheEntry> = {};
+    for (const [address, entry] of this.cache) {
+      entries[address] = entry;
+    }
+    await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
+    const temporaryPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      await fs.promises.writeFile(temporaryPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf8');
+      await fs.promises.rename(temporaryPath, this.filePath);
+    } catch (error) {
+      await fs.promises.rm(temporaryPath, { force: true });
+      throw error;
+    }
+  }
+
+  private loadFromFile(): void {
+    if (!this.filePath) return;
+    let content: string;
+    try {
+      content = fs.readFileSync(this.filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return;
+      const message = error instanceof Error ? error.message : String(error);
+      this.onWarning(
+        `ProviderResultCache: ignoring unreadable cache file ${this.filePath}: ${message}`,
+      );
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(content);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('cache file must contain a JSON object');
+      }
+      const loaded: Array<[string, CacheEntry]> = [];
+      for (const [address, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!isCacheEntry(value)) {
+          throw new Error(`invalid cache entry for ${address}`);
+        }
+        loaded.push([address, value]);
+      }
+      // Insert oldest first so Map order tracks recency for maxEntries eviction.
+      loaded.sort((a, b) => a[1].timestamp - b[1].timestamp);
+      for (const [address, entry] of loaded) {
+        if (this.now() - entry.timestamp > this.ttlMs) continue;
+        this.cache.set(address, entry);
+      }
+      if (this.maxEntries !== undefined) {
+        while (this.cache.size > this.maxEntries) {
+          const oldestKey = this.cache.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.cache.delete(oldestKey);
+        }
+      }
+    } catch (error) {
+      this.cache.clear();
+      const message = error instanceof Error ? error.message : String(error);
+      this.onWarning(
+        `ProviderResultCache: ignoring corrupt cache file ${this.filePath}: ${message}`,
+      );
+    }
   }
 
   /**
@@ -1513,6 +1623,8 @@ export interface CliArgs {
   maxDurationMs?: number;
   /** Time-to-live for cached provider results, in milliseconds. */
   cacheTtlMs?: number;
+  /** Path to the JSON file used to persist provider results between runs. */
+  cacheFilePath?: string;
   /** Disable the persistent provider-result cache entirely. */
   noCache?: boolean;
 }
@@ -1728,6 +1840,10 @@ export function parseArgs(argv: string[]): CliArgs {
         i += 1;
         break;
       }
+      case '--cache-file':
+        args.cacheFilePath = readValue(arg, i);
+        i += 1;
+        break;
       case '--no-cache':
         args.noCache = true;
         break;
@@ -1813,6 +1929,8 @@ OPTIONS:
   --notify-webhook <url>      POST redacted sync results to a Slack-compatible webhook.
                                Takes precedence over SANCTIONS_ORACLE_NOTIFY_WEBHOOK,
                                which is used when the flag is not passed
+  --cache-file <path>         Persist provider results in <path> between runs
+                               (default: .sanctions-cache.json, next to the checkpoint file)
   --cache-ttl <ms>            Time-to-live for cached provider results, in milliseconds
                                (default: 3600000, i.e. one hour)
   --no-cache                  Disable the provider-result cache; every run re-fetches
@@ -1920,6 +2038,33 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
+
+  // Persistent provider-result cache. Live syncs persist by default next to the
+  // checkpoint file; dry runs only use a cache file when one is passed explicitly.
+  const isDryRun = args.dryRun || args.plan === true;
+  const cachePath = args.cacheFilePath
+    ? args.cacheFilePath
+    : isDryRun
+      ? undefined
+      : args.checkpointPath
+        ? path.join(path.dirname(args.checkpointPath), '.sanctions-cache.json')
+        : '.sanctions-cache.json';
+  const cache =
+    args.noCache || !cachePath
+      ? undefined
+      : new ProviderResultCache(args.cacheTtlMs ?? 3600000, undefined, {
+          filePath: cachePath,
+          onWarning: (message) => logger.warn(`sanctions-oracle: ${message}`),
+        });
+  const saveCache = async (): Promise<void> => {
+    if (!cache) return;
+    try {
+      await cache.save();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`sanctions-oracle: failed to save provider cache: ${message}`);
+    }
+  };
 
   let addresses: string[];
   try {
@@ -2058,9 +2203,11 @@ async function runCliOnce(argv?: string[]): Promise<void> {
       // A plan with a snapshot should show removals even without an explicit
       // --reconcile: the snapshot already identifies the current denylist.
       reconcile: args.reconcile || (args.plan === true && currentDenylist !== undefined),
+      ...(cache ? { cache } : {}),
       ...(dryRunFeeEstimator ? { feeEstimator: dryRunFeeEstimator } : {}),
       ...(notifier ? { notifier } : {}),
     });
+    await saveCache();
     if (args.plan && result.plan) {
       const { adds, removes } = result.plan;
       logger.info(`sanctions-oracle: plan: ${adds.length} add(s), ${removes.length} remove(s)`);
@@ -2114,9 +2261,6 @@ async function runCliOnce(argv?: string[]): Promise<void> {
     auditLoggers.push(createGcsAuditLogger({ bucket, prefix: rest.join('/') || undefined }));
   }
   const auditLogger = auditLoggers.length > 0 ? combineAuditLoggers(...auditLoggers) : undefined;
-  // Persistent provider-result cache, stored alongside the checkpoint store.
-  // --no-cache bypasses both reads and writes.
-  const cache = args.noCache ? undefined : new ProviderResultCache(args.cacheTtlMs ?? 3600000);
 
   const writer = createRpcDenylistWriter({
     rpcUrl: args.rpcUrl,
@@ -2165,6 +2309,7 @@ async function runCliOnce(argv?: string[]): Promise<void> {
   ) {
     await checkpoint.reset();
   }
+  await saveCache();
   // CLI-only: machine-readable result to stdout (see dry-run branch above).
   // eslint-disable-next-line no-console
   console.log(JSON.stringify(result, null, 2));
