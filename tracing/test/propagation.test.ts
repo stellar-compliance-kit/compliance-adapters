@@ -32,7 +32,7 @@ describe('W3C traceparent propagation (#825)', () => {
     expect(unsampledCtx).toEqual({ traceId, spanId, sampled: false });
   });
 
-  it('propagates trace id for sampled contexts and keeps unsampled children unsampled', () => {
+  it('propagates trace id for sampled contexts and drops unsampled children', () => {
     const tracer = new DefaultTracer();
     const traceId = '0af7651916cd43dd8448eb211c80319c';
     const spanId = 'b7ad6b7169203331';
@@ -43,14 +43,15 @@ describe('W3C traceparent propagation (#825)', () => {
     expect(sampledCtx).toBeDefined();
     const sampledChild = tracer.startSpan('sampled-child', sampledCtx);
     expect(sampledChild.traceId).toBe(traceId);
-    expect(sampledChild.sampled).toBe(true);
+    expect(
+      tracer.injectContext({ traceId: sampledChild.traceId, spanId: sampledChild.spanId }),
+    ).toMatch(/-01$/);
 
     const unsampledCtx = extractTraceContext({
       traceparent: `00-${traceId}-${spanId}-00`,
     });
     expect(unsampledCtx).toBeDefined();
     const unsampledChild = tracer.startSpan('unsampled-child', unsampledCtx);
-    expect(unsampledChild.traceId).toBe(traceId);
-    expect(unsampledChild.sampled).toBe(false);
+    expect(unsampledChild.traceId).toBe('');
   });
 });

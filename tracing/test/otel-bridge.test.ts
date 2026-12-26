@@ -96,6 +96,7 @@ describe('createOtelTracer (issue #826)', () => {
     expect(tracer.extractContext(header)).toEqual({
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       spanId: '00f067aa0ba902b7',
+      sampled: true,
     });
   });
 });
@@ -103,10 +104,16 @@ describe('createOtelTracer (issue #826)', () => {
 describe('ConsoleSpanExporter (issue #1031)', () => {
   it('prints span name, duration and attributes', () => {
     const lines: string[] = [];
-    const exporter = new ConsoleSpanExporter({ log: (line: string) => lines.push(line) });
+    const exporter = new ConsoleSpanExporter({ logger: (line: string) => lines.push(line) });
     const span: SpanData = {
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
+      parentSpanId: undefined,
       name: 'address_check',
+      startTimeMs: 1_700_000_000_000,
+      endTimeMs: 1_700_000_000_042,
       durationMs: 42,
+      status: 'ok',
       attributes: { phase: 'address_check', retries: 2, ok: true },
     };
 
@@ -122,18 +129,19 @@ describe('ConsoleSpanExporter (issue #1031)', () => {
     expect(output).toContain('true');
   });
 
-  it('is invoked by DefaultTracer with the expected span data', () => {
+  it('is invoked by DefaultTracer with the expected span data', async () => {
     const exported: SpanData[] = [];
-    const consoleExporter = new ConsoleSpanExporter({ log: () => undefined });
+    const consoleExporter = new ConsoleSpanExporter({ logger: () => undefined });
     const exportSpy = jest.spyOn(consoleExporter, 'export').mockImplementation((span: SpanData) => {
       exported.push(span);
     });
 
-    const tracer = new DefaultTracer({ exporter: consoleExporter });
+    const tracer = new DefaultTracer({ exporter: consoleExporter.exporter });
     const span = tracer.startSpan('payment_check');
     span.setAttribute('phase', 'payment_check');
     span.setAttribute('retries', 1);
     span.end('ok');
+    await tracer.shutdown();
 
     expect(exportSpy).toHaveBeenCalledTimes(1);
     expect(exported).toHaveLength(1);
