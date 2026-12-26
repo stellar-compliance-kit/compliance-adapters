@@ -11,7 +11,7 @@
  * ─────────────
  * • Low-cardinality: labels are `phase` and `outcome` only. Consuming
  *   packages supply their own bounded `Phase` union (e.g. horizon-listener's
- *   `'rpc_poll' | 'event_relay' | 'webhook'`) — never ledger IDs, contract
+ *   `'rpc_poll' | 'event_relay' | 'webhook' | 'forward'`) — never ledger IDs, contract
  *   addresses, transaction hashes, or cursor values.
  * • Prometheus-compatible: `MetricsRegistry.expose()` returns a Prometheus
  *   text-format string suitable for scraping from a `/metrics` endpoint.
