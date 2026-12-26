@@ -34,7 +34,7 @@ The `test:e2e` command:
 > npm run test:e2e
 
 > e2e-tests@ start
-> docker-compose -f e2e-tests/docker-compose.yml up -d
+> docker compose -f e2e-tests/docker-compose.yml up -d --wait
 
 Creating network "e2e_stellar-test" with driver "bridge"
 Creating e2e_soroban-preview_1 ... done
@@ -49,7 +49,7 @@ Creating e2e_soroban-preview_1 ... done
 Test Suites: 1 passed, 1 total
 Tests:       1 passed, 1 total
 
-> docker-compose -f e2e-tests/docker-compose.yml down -v
+> docker compose -f e2e-tests/docker-compose.yml down -v
 Removing e2e_soroban-preview_1 ... done
 ```
 
@@ -126,7 +126,7 @@ Key settings:
 
 ```bash
 # Find and remove the existing container
-docker-compose -f e2e-tests/docker-compose.yml down -v
+docker compose -f e2e-tests/docker-compose.yml down -v
 
 # Or kill the process using the port (macOS/Linux)
 lsof -i :8000 | tail -1 | awk '{print $2}' | xargs kill -9
@@ -138,7 +138,7 @@ The container might not be starting properly. Check logs:
 
 ```bash
 # View container logs
-docker-compose -f e2e-tests/docker-compose.yml logs -f soroban-preview
+docker compose -f e2e-tests/docker-compose.yml logs -f soroban-preview
 
 # Or manually check if RPC is responding
 curl -X POST http://localhost:8000/soroban/rpc \

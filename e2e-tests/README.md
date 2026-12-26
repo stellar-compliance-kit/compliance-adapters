@@ -24,7 +24,7 @@ An opt-in integration test that:
 
 This proves `RpcEventSource` + `HorizonListener` work with a live Soroban testnet, beyond mocked event sources.
 
-## Local End-to-End Stack (docker-compose)
+## Local End-to-End Stack (Docker Compose)
 
 For a full local run of the compliance adapter flow — Stellar quickstart, Redis, `sep10-auth`, `sanctions-oracle` and `horizon-listener` — use the compose stack at `e2e-tests/docker-compose.yml`. This is the quickest way to exercise all services together against a local Stellar network without manual setup.
 
@@ -54,7 +54,7 @@ cp e2e-tests/.env.example e2e-tests/.env
 ### Bring the Stack Up
 
 ```bash
-docker compose -f e2e-tests/docker-compose.yml up --build
+docker compose -f e2e-tests/docker-compose.yml up --build --wait
 ```
 
 Add `-d` to run detached.
@@ -96,7 +96,7 @@ docker compose -f e2e-tests/docker-compose.yml down -v
 - Runs isolated Stellar network in Docker
 - No external dependencies on testnet.stellar.org
 - Consistent ledger state for repeatable tests
-- ~5s block time (configurable via docker-compose)
+- ~5s block time (configurable via Docker Compose)
 
 **Why Docker Compose**: 
 - Simple setup/teardown (no manual network management)
@@ -162,7 +162,7 @@ npm run test:e2e:ci
 ### 1. Setup Phase (Before Test)
 
 ```
-docker-compose up -d
+docker compose up -d --wait
 ↓
 Wait for testnet RPC to be healthy
 ↓
@@ -197,7 +197,7 @@ Ready for test
 ### 3. Teardown Phase (After Test)
 
 ```
-docker-compose down
+docker compose down
 ↓
 Container removed, network isolated
 ↓
@@ -333,7 +333,7 @@ jobs:
 lsof -i :8000
 
 # Kill any existing container
-docker-compose -f e2e-tests/docker-compose.yml down -v
+docker compose -f e2e-tests/docker-compose.yml down -v
 
 # Try again
 npm run test:e2e
@@ -345,7 +345,7 @@ The test waits up to 30s for RPC to be ready. If it times out:
 
 ```bash
 # Check container logs
-docker-compose -f e2e-tests/docker-compose.yml logs soroban-preview
+docker compose -f e2e-tests/docker-compose.yml logs soroban-preview
 
 # Verify RPC endpoint manually
 curl http://localhost:8000/soroban/rpc

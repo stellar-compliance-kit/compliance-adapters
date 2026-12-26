@@ -288,7 +288,7 @@ For a one-command local environment that runs Stellar quickstart, Redis, `sep10-
 `sanctions-oracle`, and `horizon-listener` together, use the provided `docker-compose.yml`:
 
 ```bash
-docker compose up --build
+docker compose up --build --wait
 ```
 
 This brings up a local Stellar network plus all three adapters wired together, so you can
