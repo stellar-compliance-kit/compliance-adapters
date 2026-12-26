@@ -122,9 +122,10 @@ export interface RawContractEvent {
   id: string;
 
   /**
-   * The `C…` StrKey-encoded Soroban contract address that emitted the event.
-   * Useful for routing events to the correct handler when a single listener
-   * subscribes to multiple contracts.
+   * The `C…` StrKey-encoded Soroban contract address that emitted the event,
+   * always as a string (the SDK's `Contract` object is converted via
+   * `contractId()`). Useful for routing events to the correct handler when a
+   * single listener subscribes to multiple contracts.
    */
   contractId: string;
 
@@ -265,6 +266,29 @@ const EVENT_TYPES: readonly RpcEventType[] = ['contract', 'system', 'diagnostic'
 
 /** Default per-request timeout for RPC `getEvents` calls (30 seconds). */
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_CONTRACT_IDS_PER_FILTER = 5;
+const MAX_FILTERS_PER_REQUEST = 5;
+const MAX_CONTRACT_IDS = MAX_CONTRACT_IDS_PER_FILTER * MAX_FILTERS_PER_REQUEST;
+const MIN_PAGE_LIMIT = 1;
+const MAX_PAGE_LIMIT = 10_000;
+
+/**
+ * The Stellar SDK returns `contractId` as a `Contract` instance whose string
+ * form is the `C…` StrKey address. Custom event sources and older SDK versions
+ * may already provide a string. Always surface a plain string so JSON payloads
+ * and per-contract ordering keys never contain an object or Buffer.
+ */
+function normalizeContractId(contractId: unknown): string {
+  if (typeof contractId === 'string') return contractId;
+  if (
+    contractId !== null &&
+    typeof contractId === 'object' &&
+    typeof (contractId as { contractId?: unknown }).contractId === 'function'
+  ) {
+    return String((contractId as { contractId: () => unknown }).contractId());
+  }
+  return contractId == null ? '' : String(contractId);
+}
 
 // Real Soroban RPC request/response shapes vary slightly by SDK minor version and
 // require live network access to validate, so this class is intentionally kept out
@@ -595,7 +619,7 @@ export class RpcEventSource implements EventSource {
     const events: RawContractEvent[] = rawEvents.map((rawEvent) => {
       const event = rawEvent as {
         id: string;
-        contractId: string;
+        contractId: unknown;
         ledger: number;
         topic?: unknown[];
         value: unknown;
@@ -603,7 +627,7 @@ export class RpcEventSource implements EventSource {
       const native = this.options.decode === 'native';
       return {
         id: event.id,
-        contractId: event.contractId,
+        contractId: normalizeContractId(event.contractId),
         ledger: event.ledger,
         topic: (event.topic ?? []).map((topicItem) =>
           native ? decodeTopicToString(topicItem) : String(topicItem),
