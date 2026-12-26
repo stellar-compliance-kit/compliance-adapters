@@ -356,12 +356,13 @@ After review, prepare the root changelog entry before publishing:
 3. Run the release check and publish:
 
 ```bash
-npm run check:changelog
+npm run check:changelog:release
 npm run release
 ```
 
-The release command repeats the check so a release cannot be published without a matching root
-changelog entry. Changesets will manage consistent version bumps across `sep10-auth`,
+The release command repeats the release check so a release cannot be published without a matching
+root changelog entry and an empty `[Unreleased]` section. The pull request check
+(`npm run check:changelog`) only verifies that the dated release entry exists. Changesets will manage consistent version bumps across `sep10-auth`,
 `sanctions-oracle`, and `horizon-listener`.
 
 ### Automated releases

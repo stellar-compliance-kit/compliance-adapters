@@ -7,6 +7,8 @@ const root = path.resolve(__dirname, '..');
 const changelogPath = path.join(root, 'CHANGELOG.md');
 const packagePath = path.join(root, 'package.json');
 
+const releaseMode = process.argv.includes('--release');
+
 const changelog = fs.readFileSync(changelogPath, 'utf8');
 const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
 const releaseHeading = new RegExp(
@@ -15,18 +17,21 @@ const releaseHeading = new RegExp(
 );
 
 if (!releaseHeading.test(changelog)) {
-  console.error(
-    `CHANGELOG.md must contain a dated ## [${packageJson.version}] release entry.`,
-  );
+  console.error(`CHANGELOG.md must contain a dated ## [${packageJson.version}] release entry.`);
   process.exit(1);
 }
 
-const unreleasedSection = changelog.match(/^## \[Unreleased\]([\s\S]*?)(?=^## \[)/m)?.[1] ?? '';
-if (unreleasedSection.trim()) {
-  console.error(
-    'CHANGELOG.md [Unreleased] must be empty when preparing a release; move its notes into the dated release entry.',
+if (releaseMode) {
+  const unreleasedSection = changelog.match(/^## \[Unreleased\]([\s\S]*?)(?=^## \[)/m)?.[1] ?? '';
+  if (unreleasedSection.trim()) {
+    console.error(
+      'CHANGELOG.md [Unreleased] must be empty when preparing a release; move its notes into the dated release entry.',
+    );
+    process.exit(1);
+  }
+  console.log(
+    `Root CHANGELOG.md contains the ${packageJson.version} release entry and [Unreleased] is empty.`,
   );
-  process.exit(1);
+} else {
+  console.log(`Root CHANGELOG.md contains the ${packageJson.version} release entry.`);
 }
-
-console.log(`Root CHANGELOG.md contains the ${packageJson.version} release entry.`);
