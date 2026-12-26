@@ -213,7 +213,7 @@ describe('MetricsRegistry.expose()', () => {
     expect(out).toContain(`# HELP ${PREFIX}_requests_total Total requests by phase and outcome`);
     expect(out).toContain(`# TYPE ${PREFIX}_requests_total counter`);
     expect(out).toContain(
-      `# HELP ${PREFIX}_duration_ms_bucket Histogram of phase durations in milliseconds`,
+      `# HELP ${PREFIX}_duration_ms Histogram of phase durations in milliseconds`,
     );
     expect(out).toContain(`# TYPE ${PREFIX}_duration_ms histogram`);
   });
@@ -310,7 +310,7 @@ describe('MetricsRegistry.expose()', () => {
       'fixture_requests_total{phase="p",outcome="success"} 1',
       'fixture_requests_total{phase="p",outcome="failure"} 0',
       'fixture_requests_total{phase="p",outcome="cancelled"} 0',
-      '# HELP fixture_duration_ms_bucket Histogram of phase durations in milliseconds',
+      '# HELP fixture_duration_ms Histogram of phase durations in milliseconds',
       '# TYPE fixture_duration_ms histogram',
       'fixture_duration_ms_bucket{phase="p",le="100"} 1',
       'fixture_duration_ms_bucket{phase="p",le="+Inf"} 1',

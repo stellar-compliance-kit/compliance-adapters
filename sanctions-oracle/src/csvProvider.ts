@@ -26,13 +26,12 @@ export interface CsvSanctionsProviderOptions {
    * redirect this output when embedding the provider programmatically.
    */
   logger?: Logger;
-}
-
   /**
    * Allow a missing CSV file to produce a warning instead of throwing.
    * Defaults to false.
    */
   allowMissing?: boolean;
+}
 
 /**
  * Minimal RFC 4180 CSV parser: handles quoted fields (with embedded commas,
@@ -121,9 +120,7 @@ export class CsvSanctionsProvider implements SanctionsProvider {
   private loadCsv(allowMissing = false): void {
     if (!fs.existsSync(this.csvPath)) {
       if (!allowMissing) {
-        throw new Error(
-          `sanctions-oracle: CSV file not found: ${this.csvPath}`,
-        );
+        throw new Error(`sanctions-oracle: CSV file not found: ${this.csvPath}`);
       }
 
       this.logger.warn(
@@ -138,8 +135,7 @@ export class CsvSanctionsProvider implements SanctionsProvider {
       // Treat the first row as data when it contains a valid Stellar address;
       // otherwise treat it as a header row and skip it.
       const firstRowAddress = rows[0]?.[0] ? normalizeStellarAddress(rows[0][0]) : '';
-      const startIndex =
-        rows.length > 0 && isValidScreeningAddress(firstRowAddress) ? 0 : 1;
+      const startIndex = rows.length > 0 && isValidScreeningAddress(firstRowAddress) ? 0 : 1;
 
       for (let i = startIndex; i < rows.length; i++) {
         const fields = rows[i];

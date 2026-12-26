@@ -116,8 +116,7 @@ export class EuSanctionsProvider implements SanctionsProvider {
   static async fromUrl(
     url: string,
     fetchImplOrOptions:
-      | typeof fetch
-      | { fetchImpl?: typeof fetch; timeoutMs?: number; allowEmpty?: boolean } = fetch,
+      typeof fetch | { fetchImpl?: typeof fetch; timeoutMs?: number; allowEmpty?: boolean } = fetch,
   ): Promise<EuSanctionsProvider> {
     const opts =
       typeof fetchImplOrOptions === 'function'
@@ -148,7 +147,9 @@ export class EuSanctionsProvider implements SanctionsProvider {
     const xml = await response.text();
     if (
       /<!doctype\s+html|<html\b/i.test(xml) ||
-      !/<(?:[a-z0-9_-]+:)?(?:export|sanctions|financialSanctions|sanctionsList|whole)\b/i.test(xml)
+      !/<(?:[a-z0-9_-]+:)?(?:export|sanctions|financialSanctions|sanctionsList|euSanctionsList|whole)\b/i.test(
+        xml,
+      )
     ) {
       throw new Error('EU sanctions response is missing an expected XML root element');
     }

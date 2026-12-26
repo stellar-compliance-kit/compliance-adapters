@@ -12,6 +12,10 @@ import { HorizonListener } from '../src/listener';
 import type { EventSource, RawContractEvent } from '../src/eventSource';
 import { computeBackoffDelayMs } from '@compliance-adapters/backoff';
 
+// stop() aborts in-flight event retries, so tests stop the listener only on the
+// regular poll-interval sleep, never on an event-retry backoff sleep.
+const POLL_MS = 54_321;
+
 function makeLogger() {
   return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 }
@@ -58,8 +62,9 @@ describe('HorizonListener.eventRetry', () => {
       onEventFailure,
       logger,
       eventRetry: { maxRetries: 3, jitter: false },
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -89,8 +94,9 @@ describe('HorizonListener.eventRetry', () => {
       onEventFailure,
       logger,
       eventRetry: { maxRetries: 2, jitter: false, baseMs: 100 },
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -123,11 +129,10 @@ describe('HorizonListener.eventRetry', () => {
       onEvent,
       logger,
       eventRetry: { maxRetries: 3, jitter: false, baseMs: 100, maxMs: 10000 },
+      pollIntervalMs: POLL_MS,
       sleep: async (ms) => {
         sleepCalls.push(ms);
-        if (sleepCalls.length >= 2) {
-          listener.stop();
-        }
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -169,8 +174,9 @@ describe('HorizonListener.eventRetry', () => {
       onEventFailure,
       logger,
       eventRetry: { maxRetries: 1, jitter: false },
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -200,8 +206,9 @@ describe('HorizonListener.eventRetry', () => {
       onEventFailure,
       logger,
       // eventRetry NOT provided
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -227,8 +234,9 @@ describe('HorizonListener.eventRetry', () => {
       onEvent,
       onEventFailure,
       eventRetry: { maxRetries: 0 },
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 
@@ -261,8 +269,9 @@ describe('HorizonListener.eventRetry', () => {
       onEvent,
       logger,
       eventRetry: { maxRetries: 3, jitter: false },
-      sleep: async () => {
-        listener.stop();
+      pollIntervalMs: POLL_MS,
+      sleep: async (ms) => {
+        if (ms === POLL_MS) listener.stop();
       },
     });
 

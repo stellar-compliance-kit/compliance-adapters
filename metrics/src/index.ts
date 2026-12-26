@@ -470,7 +470,7 @@ export class MetricsRegistry<Phase extends string> {
    * # TYPE horizon_listener_requests_total counter
    * horizon_listener_requests_total{phase="rpc_poll",outcome="success"} 42
    * ...
-   * # HELP horizon_listener_duration_ms_bucket Histogram of phase durations (ms)
+   * # HELP horizon_listener_duration_ms Histogram of phase durations (ms)
    * # TYPE horizon_listener_duration_ms histogram
    * horizon_listener_duration_ms_bucket{phase="rpc_poll",le="5"} 3
    * ...

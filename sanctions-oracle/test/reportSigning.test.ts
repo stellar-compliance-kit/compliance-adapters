@@ -43,6 +43,7 @@ describe('canonical JSON with undefined fields', () => {
   });
 
   it('verifies a signature across a sign, serialise, parse round trip', () => {
+    const key = Keypair.random();
     const report = {
       checked: 3,
       written: ['GABC', undefined, 'GDEF'],

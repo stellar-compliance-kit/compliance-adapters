@@ -105,10 +105,14 @@ Options:
   --rpc-url <url>             Soroban RPC endpoint (required unless --dry-run)
   --network-passphrase <str>  Stellar network passphrase (default: testnet)
   --secret-key <key>          Source account secret key (required unless --dry-run)
-                              (default: alongside the checkpoint store)
   --cache-ttl-ms <n>          Provider result cache TTL in milliseconds (default: 3600000)
   --no-cache                  Bypass the provider result cache
   --help                      Show this help message
+
+Exit codes:
+  0   Sync completed with every write succeeding
+  1   Invalid flags or a fatal error
+  5   Partial failure: the run completed but some denylist writes or removals failed
 `.trim(),
     );
     return;
@@ -128,6 +132,7 @@ Options:
     ProviderResultCache,
     syncSanctionsToDenylist,
     createRpcDenylistWriter,
+    EXIT_CODE_PARTIAL_FAILURE,
   } = require('../sanctions-oracle/dist/index.js');
   const { Keypair, Networks } = require('@stellar/stellar-sdk');
 
@@ -190,6 +195,13 @@ Options:
     ...cacheOptions,
   });
   console.log(JSON.stringify(result, null, 2));
+  const failedRemovals = result.failedRemovals?.length ?? 0;
+  if (result.failed.length > 0 || failedRemovals > 0) {
+    console.error(
+      `sync-sanctions: ${result.failed.length} write failure(s) and ${failedRemovals} removal failure(s)`,
+    );
+    process.exitCode = EXIT_CODE_PARTIAL_FAILURE;
+  }
 }
 
 // ---------------------------------------------------------------------------

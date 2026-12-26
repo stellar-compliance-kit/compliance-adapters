@@ -158,6 +158,8 @@ describe('large sync approval threshold', () => {
         Keypair.random().secret(),
         '--checkpoint',
         checkpointPath,
+        // The persistent provider cache would replay the first run's results.
+        '--no-cache',
         // Keeps the second run from submitting writes to the network.
         '--approval-threshold',
         '1',

@@ -77,7 +77,7 @@ describe('createWebhookForwarder', () => {
     await listener.start();
 
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(event, expect.anything());
+    expect(send).toHaveBeenCalledWith(event, expect.anything(), expect.any(AbortSignal));
   });
 
   it('passes through listenerOptions (e.g. pollIntervalMs) to the underlying HorizonListener', async () => {
@@ -192,7 +192,7 @@ describe('createWebhookForwarder', () => {
       await listener.start();
 
       expect(send).toHaveBeenCalledTimes(1);
-      expect(send).toHaveBeenCalledWith(event, expect.anything());
+      expect(send).toHaveBeenCalledWith(event, expect.anything(), expect.any(AbortSignal));
     });
   });
 

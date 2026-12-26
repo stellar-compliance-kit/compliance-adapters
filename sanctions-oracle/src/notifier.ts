@@ -33,8 +33,8 @@ export interface SyncNotification {
   approvalRequiredCount?: number;
   /** Threshold above which manual approval is required. */
   approvalThreshold?: number;
-  /** Redacted addresses whose removal failed. */
-  failedRemovals?: string[];
+  /** Removals that failed, with redacted addresses and the error message. */
+  failedRemovals?: Array<{ address: string; error: string }>;
 }
 
 export interface SyncNotifier {

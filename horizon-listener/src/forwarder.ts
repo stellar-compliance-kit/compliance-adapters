@@ -244,7 +244,7 @@ export class SqsForwarder implements EventForwarder {
     const run = async (): Promise<void> => {
       while (this.buffer.length > 0) {
         const batch = this.buffer.splice(0, this.maxBatchSize);
-        await this.sendBatch(batch);
+        await this.deliverBatch(batch);
       }
     };
 
@@ -254,7 +254,7 @@ export class SqsForwarder implements EventForwarder {
     return this.flushing;
   }
 
-  private async sendBatch(batch: PendingSqsEvent[]): Promise<void> {
+  private async deliverBatch(batch: PendingSqsEvent[]): Promise<void> {
     const start = Date.now();
     const byId = new Map<string, PendingSqsEvent>();
     const entries = batch.map((pending, index) => {

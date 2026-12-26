@@ -68,14 +68,17 @@ describe('webhook notifications', () => {
       invalid: 0,
       removed: 0,
       deadlineExceeded: true,
-      failedRemovals: 2,
+      failedRemovals: [
+        { address: redactAddress(address), error: 'tx failed' },
+        { address: redactAddress(address), error: 'tx failed' },
+      ],
     });
     const body = JSON.parse((fetchImpl.mock.calls[0][1] as RequestInit).body as string);
     expect(body.text.toLowerCase()).toContain('partial');
     expect(body.text).toContain('1');
     expect(body.text).toContain('2');
     expect(body.deadlineExceeded).toBe(true);
-    expect(body.failedRemovals).toBe(2);
+    expect(body.failedRemovals).toHaveLength(2);
     expect(JSON.stringify(body)).not.toContain(address);
   });
 
@@ -127,7 +130,7 @@ describe('webhook notifications', () => {
       deadlineExceeded: false,
     });
     const body = JSON.parse((fetchImpl.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.text.toLowerCase()).toContain('success');
+    expect(body.text.toLowerCase()).toContain('sync complete');
     expect(body.deadlineExceeded).toBe(false);
     expect(JSON.stringify(body)).not.toContain(address);
   });

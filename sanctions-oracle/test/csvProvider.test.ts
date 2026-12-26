@@ -61,9 +61,9 @@ describe('CsvSanctionsProvider', () => {
 
   describe('missing file', () => {
     it('throws when the CSV file does not exist by default', () => {
-      expect(
-        () => new CsvSanctionsProvider('/nonexistent/path.csv'),
-      ).toThrow('CSV file not found: /nonexistent/path.csv');
+      expect(() => new CsvSanctionsProvider('/nonexistent/path.csv')).toThrow(
+        'CSV file not found: /nonexistent/path.csv',
+      );
     });
 
     it('warns and continues when allowMissing is true', async () => {
@@ -297,7 +297,7 @@ describe('CsvSanctionsProvider', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
       try {
-        new CsvSanctionsProvider('/nonexistent/path.csv', { logger });
+        new CsvSanctionsProvider('/nonexistent/path.csv', { logger, allowMissing: true });
 
         expect(logger.warn).toHaveBeenCalledWith(
           expect.stringContaining('CSV file not found at path: /nonexistent/path.csv'),
