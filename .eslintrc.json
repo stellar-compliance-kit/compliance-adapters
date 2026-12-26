@@ -13,6 +13,7 @@
     "jest": true
   },
   "rules": {
+    "no-unreachable": "error",
     "@typescript-eslint/no-explicit-any": "error",
     "@typescript-eslint/no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
     "@typescript-eslint/no-namespace": ["error", { "allowDeclarations": true }]
@@ -29,7 +30,7 @@
       }
     },
     {
-      "files": ["examples/**/*.js"],
+      "files": ["examples/**/*.js", "bin/**/*.js", "scripts/**/*.js"],
       "env": {
         "node": true,
         "commonjs": true,

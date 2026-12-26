@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-const { Octokit } = require("octokit");
+const { Octokit } = require('octokit');
 
 const repoOwner = process.env.GITHUB_OWNER || 'stellar-compliance-kit';
 const repoName = process.env.GITHUB_REPO || 'compliance-adapters';
@@ -37,7 +37,7 @@ async function ensureLabel(name, color, description) {
   }
 }
 
-async function applyLabelToOpenIssues(label) {
+async function applyLabelToOpenIssues() {
   const issues = await octokit.paginate('GET /repos/{owner}/{repo}/issues', {
     owner: repoOwner,
     repo: repoName,
@@ -58,7 +58,7 @@ async function applyLabelToOpenIssues(label) {
         labels: ['package: sep10-auth'],
       });
       console.log('Labeled issue', issue.number, 'with', 'package: sep10-auth');
-    } else if (text.includes('sanctions-oracle') || text.includes('sanctions oracle') ) {
+    } else if (text.includes('sanctions-oracle') || text.includes('sanctions oracle')) {
       await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', {
         owner: repoOwner,
         repo: repoName,
@@ -66,7 +66,7 @@ async function applyLabelToOpenIssues(label) {
         labels: ['package: sanctions-oracle'],
       });
       console.log('Labeled issue', issue.number, 'with', 'package: sanctions-oracle');
-    } else if (text.includes('horizon-listener') || text.includes('horizon listener') ) {
+    } else if (text.includes('horizon-listener') || text.includes('horizon listener')) {
       await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', {
         owner: repoOwner,
         repo: repoName,
@@ -78,11 +78,23 @@ async function applyLabelToOpenIssues(label) {
   }
 }
 
-(async function main(){
+(async function main() {
   const labels = [
-    { name: 'package: sep10-auth', color: '1d76db', description: 'Issue pertains to sep10-auth package' },
-    { name: 'package: sanctions-oracle', color: '5319e7', description: 'Issue pertains to sanctions-oracle package' },
-    { name: 'package: horizon-listener', color: '0e8a16', description: 'Issue pertains to horizon-listener package' },
+    {
+      name: 'package: sep10-auth',
+      color: '1d76db',
+      description: 'Issue pertains to sep10-auth package',
+    },
+    {
+      name: 'package: sanctions-oracle',
+      color: '5319e7',
+      description: 'Issue pertains to sanctions-oracle package',
+    },
+    {
+      name: 'package: horizon-listener',
+      color: '0e8a16',
+      description: 'Issue pertains to horizon-listener package',
+    },
   ];
 
   for (const l of labels) await ensureLabel(l.name, l.color, l.description);
