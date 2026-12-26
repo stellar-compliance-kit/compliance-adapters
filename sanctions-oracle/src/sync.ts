@@ -1535,6 +1535,68 @@ export function toSafeLogString(args: CliArgs): string {
   return JSON.stringify({ ...args, secretKey: args.secretKey ? '[REDACTED]' : undefined });
 }
 
+const KNOWN_FLAGS = [
+  '--addresses',
+  '--dry-run',
+  '--plan',
+  '--contract-id',
+  '--rpc-url',
+  '--network-passphrase',
+  '--secret-key',
+  '--csv',
+  '--provider-module',
+  '--rate-limit',
+  '--reconcile',
+  '--max-duration',
+  '--denylist-snapshot',
+  '--min-removal-age-days',
+  '--approval-threshold',
+  '--json',
+  '--audit-log',
+  '--audit-s3',
+  '--audit-gcs',
+  '--checkpoint',
+  '--every',
+  '--jitter',
+  '--lock-file',
+  '--notify-webhook',
+  '--cache-ttl',
+  '--no-cache',
+  '--help',
+];
+
+function editDistance(a: string, b: string): number {
+  const previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = previous[0];
+    previous[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const above = previous[j];
+      previous[j] = Math.min(
+        previous[j] + 1,
+        previous[j - 1] + 1,
+        diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      diagonal = above;
+    }
+  }
+  return previous[b.length];
+}
+
+/** Returns the closest known flag for a typo, or undefined when none is close. */
+function suggestFlag(flag: string): string | undefined {
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const candidate of KNOWN_FLAGS) {
+    const distance = editDistance(flag, candidate);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = candidate;
+    }
+  }
+  return bestDistance <= 2 ? best : undefined;
+}
+
 export function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = { dryRun: false };
   const readValue = (flag: string, index: number): string => {
@@ -1673,8 +1735,17 @@ export function parseArgs(argv: string[]): CliArgs {
       case '-h':
         args.help = true;
         break;
-      default:
-        break;
+      default: {
+        if (arg.startsWith('-')) {
+          const suggestion = suggestFlag(arg);
+          throw new Error(
+            suggestion
+              ? `Unknown flag: ${arg}. Did you mean ${suggestion}?`
+              : `Unknown flag: ${arg}`,
+          );
+        }
+        throw new Error(`Unexpected argument: ${arg}`);
+      }
     }
   }
   return args;
@@ -1765,9 +1836,23 @@ EXAMPLES:
   `);
 }
 
+function parseArgsOrReportError(argv: string[]): CliArgs | undefined {
+  try {
+    return parseArgs(argv);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // CLI-only: argument errors are written to stderr before any work starts.
+    // eslint-disable-next-line no-console
+    console.error(`sanctions-oracle: ${message}`);
+    process.exitCode = 1;
+    return undefined;
+  }
+}
+
 export async function runCli(argv?: string[]): Promise<void> {
   const processArgv = argv ?? process.argv.slice(2);
-  const args = parseArgs(processArgv);
+  const args = parseArgsOrReportError(processArgv);
+  if (!args) return;
   if (!args.everyMs || args.help || !args.addressesPath) {
     return runCliOnce(processArgv);
   }
@@ -1808,7 +1893,8 @@ async function runCliOnce(argv?: string[]): Promise<void> {
   // The CLI entrypoint uses consoleLogger so dry-run output and errors are
   // visible by default; programmatic callers should inject their own logger.
   const processArgv = argv ?? process.argv.slice(2);
-  const args = parseArgs(processArgv);
+  const args = parseArgsOrReportError(processArgv);
+  if (!args) return;
   // --json reserves stdout for the single JSON SyncResult.
   const logger = args.json ? stderrLogger : consoleLogger;
   // An explicit CLI flag takes precedence over the environment variable so a

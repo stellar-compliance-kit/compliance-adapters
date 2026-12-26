@@ -1020,17 +1020,31 @@ describe('parseArgs', () => {
     expect(result.help).toBe(true);
   });
 
-  it('ignores unknown flags', () => {
-    const result = parseArgs([
-      '--addresses',
-      '/path/to/addresses.json',
-      '--unknown-flag',
-      'value',
-      '--dry-run',
-    ]);
+  it('rejects unknown flags and names them', () => {
+    expect(() =>
+      parseArgs(['--addresses', '/path/to/addresses.json', '--unknown-flag', 'value']),
+    ).toThrow('Unknown flag: --unknown-flag');
+  });
 
-    expect(result.addressesPath).toBe('/path/to/addresses.json');
-    expect(result.dryRun).toBe(true);
+  it('suggests a close match for a mistyped flag', () => {
+    expect(() => parseArgs(['--dry-run', '--reconcille'])).toThrow(
+      'Unknown flag: --reconcille. Did you mean --reconcile?',
+    );
+  });
+
+  it('rejects a mistyped flag from the issue report', () => {
+    expect(() => parseArgs(['--dry-run', '--conccurency', '3'])).toThrow(
+      'Unknown flag: --conccurency',
+    );
+  });
+
+  it('does not suggest a flag when nothing is close', () => {
+    expect(() => parseArgs(['--totally-unrelated'])).toThrow('Unknown flag: --totally-unrelated');
+    expect(() => parseArgs(['--totally-unrelated'])).not.toThrow('Did you mean');
+  });
+
+  it('rejects unexpected positional arguments', () => {
+    expect(() => parseArgs(['addresses.json'])).toThrow('Unexpected argument: addresses.json');
   });
 
   it('defaults dryRun to false when not specified', () => {
@@ -1134,6 +1148,15 @@ describe('runCli', () => {
     expect(process.exitCode).toBe(1);
     const output = consoleErrors.join('\n');
     expect(output).toContain('Missing required flag: --addresses');
+  });
+
+  it('exits with code 1 on an unknown flag before doing any work', async () => {
+    await runCli(['--dry-run', '--reconcille']);
+    expect(process.exitCode).toBe(1);
+    const output = consoleErrors.join('\n');
+    expect(output).toContain('Unknown flag: --reconcille');
+    expect(output).toContain('--reconcile');
+    expect(consoleLogs).toEqual([]);
   });
 
   it('exits with code 1 when live sync is missing required flags', async () => {
