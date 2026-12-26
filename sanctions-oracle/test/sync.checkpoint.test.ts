@@ -6,7 +6,7 @@
  */
 
 import { Keypair } from '@stellar/stellar-sdk';
-import { syncSanctionsToDenylist, DenylistWriter } from '../src/sync';
+import { syncSanctionsToDenylist, DenylistWriter, Logger } from '../src/sync';
 import { InMemoryCheckpointStore, SyncCheckpointStore } from '../src/checkpoint';
 import { InMemoryProviderCache, ProviderCache } from '../src/providerCache';
 import { MockSanctionsProvider, MOCK_FLAGGED_ADDRESSES } from '../src/mockProvider';
@@ -17,6 +17,15 @@ const CLEAN_ADDRESS = Keypair.random().publicKey();
 
 function makeFakeWriter(): DenylistWriter & { addToDenylist: jest.Mock } {
   return { addToDenylist: jest.fn().mockResolvedValue({ hash: 'fakehash' }) };
+}
+
+function makeFakeLogger(): Logger & { warn: jest.Mock } {
+  return {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
 }
 
 describe('InMemoryCheckpointStore', () => {
@@ -203,6 +212,110 @@ describe('syncSanctionsToDenylist — checkpointing (issue #598)', () => {
 
     expect(backing.has(FLAGGED_ADDRESS)).toBe(true);
     expect(backing.has(CLEAN_ADDRESS)).toBe(true);
+  });
+
+  it('does not report a written address as failed when the checkpoint update fails', async () => {
+    const provider = new MockSanctionsProvider();
+    const writer = makeFakeWriter();
+    const logger = makeFakeLogger();
+    const failingCheckpoint: SyncCheckpointStore = {
+      isComplete: () => false,
+      markComplete: async () => {
+        throw new Error('disk full');
+      },
+    };
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [FLAGGED_ADDRESS],
+      writer,
+      checkpoint: failingCheckpoint,
+      logger,
+    });
+
+    expect(writer.addToDenylist).toHaveBeenCalledWith(FLAGGED_ADDRESS);
+    expect(result.written).toEqual([FLAGGED_ADDRESS]);
+    expect(result.failed).toEqual([]);
+    expect(result.failedWithReasons).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'sanctions-oracle: checkpoint update failed',
+      expect.objectContaining({
+        address: FLAGGED_ADDRESS,
+        phase: 'denylist_write',
+        error: 'disk full',
+      }),
+    );
+  });
+
+  it('does not report a removed address as failed when the checkpoint update fails', async () => {
+    const provider = {
+      checkAddress: jest.fn().mockResolvedValue({ flagged: false, source: 'ofac-sdn' }),
+    };
+    const removeFromDenylist = jest.fn().mockResolvedValue({ hash: 'removehash' });
+    const writer: DenylistWriter = {
+      addToDenylist: jest.fn(),
+      removeFromDenylist,
+    };
+    const logger = makeFakeLogger();
+    const failingCheckpoint: SyncCheckpointStore = {
+      isComplete: () => false,
+      markComplete: async () => {
+        throw new Error('disk full');
+      },
+    };
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [],
+      writer,
+      currentDenylist: [CLEAN_ADDRESS],
+      reconcile: true,
+      checkpoint: failingCheckpoint,
+      logger,
+    });
+
+    expect(removeFromDenylist).toHaveBeenCalledWith(CLEAN_ADDRESS);
+    expect(result.removed).toEqual([CLEAN_ADDRESS]);
+    expect(result.failedRemovals).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'sanctions-oracle: checkpoint update failed',
+      expect.objectContaining({
+        address: CLEAN_ADDRESS,
+        phase: 'denylist_remove',
+        error: 'disk full',
+      }),
+    );
+  });
+
+  it('does not report a clean address as failed when the checkpoint update fails', async () => {
+    const provider = new MockSanctionsProvider();
+    const writer = makeFakeWriter();
+    const logger = makeFakeLogger();
+    const failingCheckpoint: SyncCheckpointStore = {
+      isComplete: () => false,
+      markComplete: async () => {
+        throw new Error('disk full');
+      },
+    };
+
+    const result = await syncSanctionsToDenylist({
+      provider,
+      addresses: [CLEAN_ADDRESS],
+      writer,
+      checkpoint: failingCheckpoint,
+      logger,
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.written).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'sanctions-oracle: checkpoint update failed',
+      expect.objectContaining({
+        address: CLEAN_ADDRESS,
+        phase: 'address_check',
+        error: 'disk full',
+      }),
+    );
   });
 });
 
