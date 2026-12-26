@@ -476,6 +476,14 @@ against that schema can branch on the version before parsing the payload, and
 the field keeps the HTTP transport aligned with the Kafka envelope, which has
 always carried `schemaVersion`.
 
+Events can also carry two optional metadata fields when the source provides
+them: `txHash`, the hash of the transaction that emitted the event, and
+`ledgerClosedAt`, the ISO-8601 close time of the containing ledger. For Soroban
+RPC these come from the event's `txHash` and `ledgerClosedAt`; for
+`HorizonEventSource` they are mapped from `transaction_hash` and `created_at`.
+Compliance systems can use them to link an alert to its transaction without
+querying RPC again.
+
 ## Idempotency-Key header
 
 Every delivery carries `Idempotency-Key: <event.id>`. The value is the same on

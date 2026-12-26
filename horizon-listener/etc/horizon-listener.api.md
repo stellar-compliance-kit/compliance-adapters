@@ -220,7 +220,9 @@ export interface RawContractEvent {
     contractId: string;
     id: string;
     ledger: number;
+    ledgerClosedAt?: string;
     topic: string[];
+    txHash?: string;
     value: unknown;
 }
 

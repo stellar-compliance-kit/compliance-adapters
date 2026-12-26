@@ -13,6 +13,8 @@ export interface HorizonRecord {
   source_account?: string;
   ledger?: number;
   created_at?: string;
+  transaction_hash?: string;
+  ledger_closed_at?: string;
   [key: string]: unknown;
 }
 
@@ -94,9 +96,7 @@ export class HorizonEventSource implements EventSource {
   private collectionPath(): string {
     const base = this.options.horizonUrl.replace(/\/+$/, '');
     const { accountId, endpoint } = this.options;
-    return accountId
-      ? `${base}/accounts/${accountId}/${endpoint}`
-      : `${base}/${endpoint}`;
+    return accountId ? `${base}/accounts/${accountId}/${endpoint}` : `${base}/${endpoint}`;
   }
 
   /**
@@ -210,17 +210,26 @@ export class HorizonEventSource implements EventSource {
         record.account ?? record.source_account ?? this.options.accountId ?? '',
       );
       const topic = [String(record.type ?? this.options.endpoint)];
+      const txHash =
+        typeof record.transaction_hash === 'string' ? record.transaction_hash : undefined;
+      const ledgerClosedAt =
+        typeof record.created_at === 'string'
+          ? record.created_at
+          : typeof record.ledger_closed_at === 'string'
+            ? record.ledger_closed_at
+            : undefined;
       return {
         id,
         contractId: account,
         ledger,
         topic,
         value: record,
+        ...(txHash !== undefined ? { txHash } : {}),
+        ...(ledgerClosedAt !== undefined ? { ledgerClosedAt } : {}),
       };
     });
 
-    const nextCursor =
-      events.length > 0 ? events[events.length - 1].id : (cursor ?? '');
+    const nextCursor = events.length > 0 ? events[events.length - 1].id : (cursor ?? '');
     return { events, nextCursor };
   }
 }
