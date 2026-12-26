@@ -39,7 +39,7 @@ See the comments in `.env.example` for allowed values and testnet guidance.
 |---|---|---|
 | Classic `G...` account | [SEP-10](https://stellar.org/protocol/sep-10) | `generateChallenge` / `verifyChallenge` |
 | Muxed `M...` account (SEP-10 v3) | [SEP-10](https://stellar.org/protocol/sep-10) | `generateChallenge` / `verifyChallenge` |
-| Soroban contract account `C...` | [SEP-45](https://stellar.org/protocol/sep-45) (prototype) | `generateContractChallenge` / `verifyContractChallenge`, see [SEP-45 prototype](#sep-45-prototype-contract-accounts) |
+| Soroban contract account `C...` | [SEP-45](https://stellar.org/protocol/sep-45) (experimental) | `generateContractChallenge` / `verifyContractChallenge`, see [SEP-45 contract account challenge](#sep-45-contract-account-challenge-experimental) |
 
 ## API
 
@@ -171,7 +171,6 @@ detailed verification reason server-side. Account loader transport failures are
 reported as `account_load_failed` (HTTP 503), while a missing on-ledger account
 (`accountLoader` returns `null`) is treated as a normal SEP-10 master-key case.
 
-### SEP-45 prototype (contract accounts)
 ### `authenticateWithSep10(options)`
 
 A client-side helper for server-to-server (Node/CLI) SEP-10 flows. It fetches a
@@ -243,14 +242,16 @@ try {
 ```
 
 
+### SEP-45 contract account challenge (experimental)
+
 `generateContractChallenge` and `verifyContractChallenge` authenticate Soroban
 contract accounts (`C...`) with authorization entries for the anchor's
 `web_auth_verify` contract function instead of a `manage_data` transaction.
-They live in a separate module that is not re-exported from the package index,
-so the SEP-10 surface is unchanged:
+They are exported from the package index and marked `@experimental` (the API may
+change as SEP-45 is finalized).
 
 ```ts
-import { generateContractChallenge, verifyContractChallenge } from 'sep10-auth/dist/sep45';
+import { generateContractChallenge, verifyContractChallenge } from 'sep10-auth';
 
 const challenge = await generateContractChallenge(clientContractId, serverKeypair, {
   webAuthContractId,

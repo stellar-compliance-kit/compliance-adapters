@@ -11,11 +11,11 @@
  * (`C...`), which cannot sign classic transactions, with Soroban authorization
  * entries for a call to the anchor's `web_auth_verify` contract function.
  *
- * This module is intentionally NOT re-exported from the package index so the
- * SEP-10 surface stays stable. Import it directly:
+ * @experimental The SEP-45 surface may change as the SEP is finalized.
  *
+ * @example
  * ```ts
- * import { generateContractChallenge, verifyContractChallenge } from 'sep10-auth/dist/sep45';
+ * import { generateContractChallenge, verifyContractChallenge } from 'sep10-auth';
  * ```
  *
  * See `docs/sep45-design.md` for the flow and the prototype's limits.
@@ -38,6 +38,7 @@ import type { VerifyErrorCode } from './verify';
 /** Contract function every SEP-45 challenge invokes. */
 export const WEB_AUTH_FUNCTION_NAME = 'web_auth_verify';
 
+/** @experimental */
 export interface GenerateContractChallengeOptions {
   /** Contract ID (`C...`) of the anchor's web-auth contract. */
   webAuthContractId: string;
@@ -52,7 +53,11 @@ export interface GenerateContractChallengeOptions {
   networkPassphrase?: string;
 }
 
-/** The result of {@link generateContractChallenge}. */
+/**
+ * The result of {@link generateContractChallenge}.
+ *
+ * @experimental
+ */
 export interface GeneratedContractChallenge {
   /**
    * Base64 XDR `SorobanAuthorizationEntry` values: the server-signed entry and
@@ -65,6 +70,7 @@ export interface GeneratedContractChallenge {
   validUntilLedger: number;
 }
 
+/** @experimental */
 export interface VerifyContractChallengeOptions {
   webAuthContractId: string;
   serverAccountId: string;
@@ -85,7 +91,11 @@ export interface VerifyContractChallengeOptions {
   ) => boolean | Promise<boolean>;
 }
 
-/** The result of {@link verifyContractChallenge}. */
+/**
+ * The result of {@link verifyContractChallenge}.
+ *
+ * @experimental
+ */
 export interface VerifyContractChallengeResult {
   valid: boolean;
   /** The authenticated contract account (`C...`), or `''` when `valid` is `false`. */
@@ -165,10 +175,12 @@ function buildEntry(
  * Throws on invalid input (non-`C...` client, non-`C...` web-auth contract,
  * non-bare domains, unsignable server keypair), mirroring `generateChallenge`.
  *
+ * @experimental
+ *
  * @example
  * ```ts
  * import { Keypair, Networks } from '@stellar/stellar-sdk';
- * import { generateContractChallenge } from 'sep10-auth/dist/sep45';
+ * import { generateContractChallenge } from 'sep10-auth';
  *
  * const serverKeypair = Keypair.fromSecret(process.env.SERVER_SECRET!);
  * const challenge = await generateContractChallenge(
@@ -333,10 +345,12 @@ function hasSignature(creds: xdr.SorobanAddressCredentials): boolean {
  * server's ed25519 signature, and finally the client's authorization via
  * `options.verifyClientAuthorization`.
  *
+ * @experimental
+ *
  * @example
  * ```ts
  * import { Keypair, Networks } from '@stellar/stellar-sdk';
- * import { verifyContractChallenge } from 'sep10-auth/dist/sep45';
+ * import { verifyContractChallenge } from 'sep10-auth';
  *
  * const result = await verifyContractChallenge(clientReturnedEntries, {
  *   webAuthContractId: 'CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBSC4',
