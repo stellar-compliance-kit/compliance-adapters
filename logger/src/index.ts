@@ -386,6 +386,26 @@ function argsToRecord(args: unknown[]): { msg: string; context: Record<string, u
   return { msg: String(first), context: rest.length > 0 ? { data: rest } : {} };
 }
 
+/** Replacer for JSON.stringify to handle BigInt, circular references, and Errors. */
+function createJsonReplacer(): (key: string, value: unknown) => unknown {
+  const seen = new WeakSet<object>();
+  return (_key: string, value: unknown): unknown => {
+    if (typeof value === 'bigint') return value.toString();
+    if (value instanceof Error) {
+      return {
+        name: value.name,
+        message: value.message,
+        stack: value.stack,
+      };
+    }
+    if (value === null || typeof value !== 'object') return value;
+    if (value instanceof Date || value instanceof RegExp) return value.toString();
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    return value;
+  };
+}
+
 // ── Sampling ──────────────────────────────────────────────────────────────────
 
 export interface SamplingLoggerOptions {
@@ -510,17 +530,19 @@ export function redactSensitiveFields(
     ...(options.keys ?? []).map((key) => [key]),
     ...(options.paths ?? []).map((p) => p.split('.')),
   ];
-  const seen = new WeakSet<object>();
+  const redactedCopies = new WeakMap<object, object>();
 
   const walk = (input: unknown, path: string[]): unknown => {
     if (input === null || typeof input !== 'object' || input instanceof Error) return input;
-    if (seen.has(input)) return input;
-    seen.add(input);
+    if (redactedCopies.has(input)) return redactedCopies.get(input);
     if (Array.isArray(input)) {
-      return input.map((item) => walk(item, [...path, '*']));
+      const arrCopy = input.map((item) => walk(item, [...path, '*']));
+      redactedCopies.set(input, arrCopy);
+      return arrCopy;
     }
     if (input instanceof Date || input instanceof RegExp) return input;
     const result: Record<string, unknown> = {};
+    redactedCopies.set(input, result);
     for (const [key, child] of Object.entries(input)) {
       const childPath = [...path, key];
       result[key] = patterns.some((pattern) => matchesPath(childPath, pattern))
@@ -629,7 +651,8 @@ export function jsonLogger(
   });
   const stream: JsonLogStream =
     options.stream ?? ({ write: (s: string) => process.stdout.write(s) } as JsonLogStream);
-  const emit = (level: LogLevel, args: unknown[]): void => {
+  const replacer = createJsonReplacer();
+  const emit = (level: LogLevel, bindings: Record<string, unknown>, args: unknown[]): void => {
     if (LOG_LEVEL_RANK[level] < minRank) return;
     if (level === 'debug' && !(sampleRate >= 1 || (sampleRate > 0 && Math.random() < sampleRate))) {
       return;
@@ -640,16 +663,38 @@ export function jsonLogger(
       traceContext?.traceId && traceContext.spanId
         ? { traceId: traceContext.traceId, spanId: traceContext.spanId }
         : {};
-    stream.write(
-      JSON.stringify({ time: Date.now(), level, msg, ...context, ...traceFields }) + '\n',
-    );
+    const merged = { ...bindings, ...context, ...traceFields };
+    // Extract reserved fields that might conflict with context
+    const ctxLevel = merged.level;
+    const ctxMsg = merged.msg;
+    const ctxTime = merged.time;
+    // Remove reserved fields from merged context
+    delete merged.level;
+    delete merged.msg;
+    delete merged.time;
+    // Build output with reserved fields last to avoid being overwritten
+    const output = {
+      ...merged,
+      time: Date.now(),
+      level,
+      msg,
+    };
+    // Preserve conflicting context values with prefix
+    if (ctxLevel !== undefined) output.ctx_level = ctxLevel;
+    if (ctxMsg !== undefined) output.ctx_msg = ctxMsg;
+    if (ctxTime !== undefined) output.ctx_time = ctxTime;
+    stream.write(JSON.stringify(output, replacer) + '\n');
   };
-  return {
-    debug: (...args: unknown[]) => emit('debug', args),
-    info: (...args: unknown[]) => emit('info', args),
-    warn: (...args: unknown[]) => emit('warn', args),
-    error: (...args: unknown[]) => emit('error', args),
-  };
+  return makeBoundChild(
+    {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    },
+    {},
+    emit,
+  );
 }
 
 // ── Pretty printing ───────────────────────────────────────────────────────────
